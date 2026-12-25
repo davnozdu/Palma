@@ -211,7 +211,7 @@ restore)
     ;;
 btcodecs)
     c=$(getv codec); v=$(getv val)
-    case "$c" in aac|ldac|aptx|aptxhd|aptxtws|aptxadaptive)
+    case "$c" in aac|ldac)
         case "$v" in on|off) sh /data/adb/modules/onyxepd/btcodec.sh set "$c" "$v" </dev/null >/dev/null 2>&1 ;; esac ;;
     esac
     case "$(getv mode)" in hw) sh /data/adb/modules/onyxepd/btcodec.sh mode hw </dev/null >/dev/null 2>&1 ;; sw) sh /data/adb/modules/onyxepd/btcodec.sh mode sw </dev/null >/dev/null 2>&1 ;; esac

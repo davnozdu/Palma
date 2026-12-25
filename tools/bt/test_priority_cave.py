@@ -53,7 +53,7 @@ def main():
             lib = build(stock, os.path.join(t, "j.so"), off, mode)
             cases = [("sbc default", 0, 7001, 1), ("sbc by hand", 0, HIGHEST, HIGHEST)]
             for name, (typ, dflt) in codecs.items():
-                gone = name in off.split()
+                gone = name in off.split() or name.startswith("aptx")   # aptX has no encoder: always off
                 cases.append((name + " default", typ, dflt, -1 if gone else (6900 if mode == "sw" else 500) if name == "ldac" else dflt))
                 cases.append((name + " by hand", typ, HIGHEST, -1 if gone else HIGHEST))
             for name, typ, prio, want in cases:

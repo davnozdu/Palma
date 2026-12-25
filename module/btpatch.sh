@@ -44,10 +44,14 @@ bt_type() {
 
 # bt_set_disabled FILE "codec codec ..." [hw|sw] : (re)writes the cave at 0x1f270 that sits where the JNI reads each codec's priority
 #   (w8 = codec type, w0 = priority). SBC 7001 -> 1 always; listed codecs -> -1 (disabled).
+#   Every aptX variant is always disabled. The stack and the controller accept aptX, but the DSP has no aptX encoder module
+#   (kernel: AVCS_CMD_LOAD__MODULES failed), so a headset with aptX picked it by itself and then had no sound at all.
 bt_set_disabled() {
     case "$(rd "$1" 127600 4)" in 00000000|e82f40b9) ;; *) echo "btpatch: cave area is not ours"; return 1 ;; esac
     _sn=0; _sb=""
-    for _sc in $2; do
+    _sl="aptx aptxhd aptxadaptive aptxtws"
+    for _sc in $2; do case " $_sl " in *" $_sc "*) ;; *) _sl="$_sl $_sc" ;; esac; done
+    for _sc in $_sl; do
         _sp=$(bt_type "$_sc") || { echo "btpatch: unknown codec $_sc"; return 1; }
         _sb="$_sb$(le32 $((0x7100011f | (_sp << 10))))$(le32 $((0x54000041)))$(le32 $((0x12800000)))"
         _sn=$((_sn + 1))

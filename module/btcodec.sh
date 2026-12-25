@@ -1,16 +1,17 @@
 #!/system/bin/sh
-# Bluetooth audio codec control (BOOX Palma). Codecs: aac, ldac, aptx, aptxhd, aptxtws, aptxadaptive (SBC is mandatory and always on).
+# Bluetooth audio codec control (BOOX Palma). Codecs: aac, ldac (SBC is mandatory and always on).
 #   btcodec.sh status
 #   btcodec.sh set <codec> on|off     switch a codec on or off for every headset; takes effect after a reboot
 #   btcodec.sh list                   "codec on|off" per line (used by the WebUI)
 #   btcodec.sh mode [hw|sw]           hw = AAC encoded by the audio DSP (default), sw = LDAC encoded by the CPU; after a reboot
 #   btcodec.sh aacvbr on|off          AAC variable bit rate ("on" is what makes AAC selectable for modern headsets)
 #   btcodec.sh apply                  boot hook: AAC VBR property
-# aptX, aptX HD, aptX TWS+ and aptX Adaptive are UNTESTED: no headset with aptX was available. Reports are welcome.
+# aptX in any variant is always off (see bt_set_disabled in btpatch.sh): the firmware has no encoder for it, neither in the
+# audio DSP nor in software, so headphones that picked it were silent.
 MODDIR=${0%/*}
 CONF=/data/adb/onyxepd.bt
 JNI="$MODDIR/system/lib64/libbluetooth_qti_jni.so"
-ALL="aac ldac aptx aptxhd aptxtws aptxadaptive"
+ALL="aac ldac"
 P_VBR=persist.vendor.qcom.bluetooth.aac_vbr_ctl.enabled
 
 getc() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1; }
