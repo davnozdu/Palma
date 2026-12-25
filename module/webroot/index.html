@@ -120,6 +120,8 @@
   <div class="field"><span>Контраст текста</span><span class="val" id="tcv">–</span></div>
   <div class="slider"><button class="step" data-tone="text_contrast:-1">−</button><button class="step" data-tone="text_contrast:1">+</button></div>
   <div class="hint">Умный режим смотрит, что на экране: фото и видео осветляет (тёмные сильнее), страницу с текстом делает контрастнее, а текст вперемешку с картинками не меняет.</div>
+  <div class="row" style="margin-top:10px"><button id="qualbtn">Качество при чтении</button></div>
+  <div class="hint">При касании и листании экран быстрый, а когда страница остановилась, показывается в настоящих оттенках серого. Видео остаётся быстрым.</div>
   <div class="row" style="margin-top:10px"><button id="cleanbtn">Очистка от артефактов</button></div>
   <div class="hint">Экран мягко перерисовывается после прокрутки, а на неподвижной странице через 3 минуты и потом каждые 10. Во время видео не работает.</div>
   <div id="smartgroups"></div>
@@ -322,7 +324,7 @@ function smartRender(d) {
   $('#slv').textContent = d.scroll_lines;
   $('#vgv').textContent = toneText(d.video_gain); $('#tcv').textContent = toneText(d.text_contrast);
   $('#keysbtn').classList.toggle('on', d.keys === 'all');
-  $('#cleanbtn').classList.toggle('on', !!d.clean);
+  $('#cleanbtn').classList.toggle('on', !!d.clean); $('#qualbtn').classList.toggle('on', !!d.quality);
   $('#smartgroups').innerHTML = d.groups.map(g => `
     <div class="field"><span><b>${GNAME[g.n] || g.n}</b></span><span></span></div>` +
     [['t','turbo (0…6)'],['g','gc каждые N'],['s','скролл: turbo (−1 = нет)'],['c','контраст']].map(([k,l]) => `
@@ -350,6 +352,7 @@ $$('[data-tone]').forEach(b => b.onclick = async () => {
   const [k, d] = b.dataset.tone.split(':'), v = Math.min(20, Math.max(10, Math.round(sm[k] * 10) + +d)) / 10;
   try { smartRender(await api(`action=smartparam&key=${k}&val=${v}`)); } catch (e) { toast('ошибка'); }
 });
+$('#qualbtn').onclick = async () => { if (sm) smartRender(await api('action=smartparam&key=quality&val=' + (sm.quality ? 0 : 1))); };
 $('#cleanbtn').onclick = async () => { if (sm) smartRender(await api('action=smartparam&key=clean&val=' + (sm.clean ? 0 : 1))); };
 $('#keysbtn').onclick = async () => { smartRender(await api('action=smartparam&key=keys&val=' + (sm.keys === 'all' ? 'paging' : 'all'))); };
 smartLoad();

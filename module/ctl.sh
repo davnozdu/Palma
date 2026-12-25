@@ -420,11 +420,11 @@ smart)
         is_uint "$4" && is_uint "$5" || { echo "usage: ctl.sh smart prof <group> <turbo 0-6> <gc> [scroll_turbo|-] [contrast]"; exit 1; }
         awk -v g="$3" -v l="profile $3 $4 $5 ${6:--} ${7:-30}" '$1=="profile" && $2==g {print l; next} {print}' "$SC" > "$SC.tmp" && mv "$SC.tmp" "$SC"
         echo "profile $3 = turbo $4 gc $5 scroll ${6:--} contrast ${7:-30}" ;;
-    param) # smart param <scroll_lines|keys|dither|video_gain|text_contrast|clean|still> <value>
+    param) # smart param <scroll_lines|keys|dither|video_gain|text_contrast|clean|quality> <value>
         case "$3:$4" in
-        scroll_lines:[0-9]*|keys:all|keys:paging|video_gain:1|video_gain:1.[0-9]|video_gain:2|text_contrast:1|text_contrast:1.[0-9]|text_contrast:2|clean:0|clean:1|still:0|still:1) ;;
+        scroll_lines:[0-9]*|keys:all|keys:paging|video_gain:1|video_gain:1.[0-9]|video_gain:2|text_contrast:1|text_contrast:1.[0-9]|text_contrast:2|clean:0|clean:1|quality:0|quality:1) ;;
         dither:*) is_uint "$4" && [ "$4" -le 255 ] || { echo "usage: ctl.sh smart param dither <0..255>"; exit 1; } ;;
-        *) echo "usage: ctl.sh smart param scroll_lines <n> | keys all|paging | dither <0..255> | video_gain <1..2> | text_contrast <1..2> | clean 0|1 | still 0|1"; exit 1 ;;
+        *) echo "usage: ctl.sh smart param scroll_lines <n> | keys all|paging | dither <0..255> | video_gain <1..2> | text_contrast <1..2> | clean 0|1 | quality 0|1"; exit 1 ;;
         esac
         grep -v "^param $3 " "$SC" > "$SC.tmp"; echo "param $3 $4" >> "$SC.tmp"; mv "$SC.tmp" "$SC"; echo "param $3 = $4" ;;
     hold)  # smart hold <group>: force a group while the current app stays in front

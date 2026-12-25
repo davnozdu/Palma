@@ -20,8 +20,9 @@
 #   picture changing with no finger on the screen. Then: brighter if it fills the screen, no periodic GC (it flashes),
 #   slower and cleaner A2 (turbo 4 at most), and a gentle redraw every 12 s. A swipe means the clip is no longer watched:
 #   the clip mode ends at once and the screen is cleaned as soon as the finger is off.
-# * Still page (param still 1|0, off by default: the firmware does a full flash on the way back to A2): A2 draws almost only black and white and leaves stains, so once nothing moves the app goes
-#   to the Normal mode with real greys, and back to A2 with the first touch.
+# * Fast while moving, quality while reading (param quality 1|0): the app's own mode is Normal (real greys) and A2 is laid
+#   over it as SurfaceFlinger's transient mode from the first touch until the picture has settled; clips and video keep it.
+#   The reader group gets A2 only for swipes. No flash either way; switching the app's mode itself does flash.
 # Config /data/adb/onyxepd.smart is re-read on every decision, so edits apply live. Nothing is written to /data
 # except the log line on a change.
 #
@@ -50,7 +51,7 @@ DIRTM=/dev/.onyxepd.smart.dirtmap
 DIRTPCT=8; CLIPCLEAN=4      # x 3 s
 OWNERF=/dev/.onyxepd.smart.owner
 MOVEPCT=3
-QUALF=/dev/.onyxepd.smart.quality
+FASTF=/dev/.onyxepd.smart.fast
 QUALAPPS=/data/adb/onyxepd.smart.quality    # apps we have ever switched: the firmware stores the mode per app
 DIRTYF=/dev/.onyxepd.smart.dirty
 DPMS=/sys/class/drm/card0-DSI-1/dpms
@@ -86,10 +87,15 @@ param dither 128
 param video_gain 1.4
 param text_contrast 1.3
 param clean 1
-param still 0
+param quality 1
 EOT
 }
 [ -s "$CONF" ] || default_conf > "$CONF"
+
+# Touch counter: the main loop writes a new number for every touch line. (Not file times: the shell's -nt sees whole seconds
+# only and missed a finger that was still moving.) mark_now remembers it, touched tells whether it has changed since.
+mark_now() { MK=""; read -r MK < "$MARK"; } 2>/dev/null
+touched() { mk=""; read -r mk < "$MARK"; [ "$mk" != "$MK" ]; } 2>/dev/null
 
 set_tone() {   # set_tone video|text <k> : only on a change (the matrix cannot be read back cheaply)
     [ -f "$FLAG" ] || return                                        # switched off while we were looking
@@ -158,17 +164,17 @@ watch_tone() {
     [ -f "$WATCHF" ] && return
     : > "$WATCHF"
     (   echo "$BASHPID" > "$OWNERF"        # an older watcher still following a clip sees this and leaves
-        for pause in 0.3 1; do
+        for pause in 0.3 0.5; do
             while :; do
-                : > "$REF.t"; sleep $pause
+                mark_now; sleep $pause
                 [ -f "$FLAG" ] || { rm -f "$WATCHF"; exit; }
-                [ "$MARK" -nt "$REF.t" ] || break
+                touched || break
             done
             g=default; [ -r "$GROUPF" ] && read -r g _ < "$GROUPF"
-            [ "$pause" = 1 ] && rm -f "$WATCHF"          # a touch from here on gets its own watcher
+            [ "$pause" = 0.5 ] && rm -f "$WATCHF"          # a touch from here on gets its own watcher
             apply_tone "$g"
             # after a swipe do not wait for the second look; if the page is still gliding, that one cleans again
-            [ "$pause" = 0.3 ] && [ -f "$DIRTYF" ] && gentle_redraw "swipe ended"
+            [ "$pause" = 0.3 ] && [ -f "$DIRTYF" ] && [ ! -f "$FASTF" ] && gentle_redraw "swipe ended"
         done
         [ "$g" = video ] || follow_motion ) &
 }
@@ -180,8 +186,7 @@ follow_motion() {
     while mine; do
         if [ ! -f "$MOVEF" ]; then
             if [ "$CHG" -lt $MOVEPCT ]; then
-                : > "$REF.m"; clean_dirty
-                still_quality && return
+                settle && return
                 seen=0; continue
             fi
             # two changes in a row: a late page or the end of a fling gives only one
@@ -194,7 +199,7 @@ follow_motion() {
         [ "$(cat "$DPMS" 2>/dev/null)" = On ] || { rm -f "$MOVEF"; return; }
         [ -f "$MOVEF" ] || return
         if [ $(($(panel_irq) - i0)) -lt 30 ]; then
-            rm -f "$MOVEF"; reapply; apply_tone "$g"; gentle_redraw "clip ended"; return
+            rm -f "$MOVEF"; reapply; apply_tone "$g"; quality_on && fast_off || gentle_redraw "clip ended"; return
         fi
         turn=$((turn + 1))
         [ "$turn" -ge $CLIPCLEAN ] && { turn=0; apply_tone "$g"; gentle_redraw "clip playing"; }
@@ -212,32 +217,35 @@ gentle_redraw() {   # gentle_redraw <why> [<top> <height>]
     else service call SurfaceFlinger 16711715 i32 6 >/dev/null 2>&1; fi && echo "$(date '+%F %T') smart: gentle redraw ($1)" >> "$LOG"   # REPAINT_EVERY_THING_WITH_MODE
 }
 
-still_quality() {
-    grep -q '^param still 1' "$CONF" || return 0
-    [ -f "$MOVEF" ] || [ -f "$SCROLLF" ] || [ -f "$QUALF" ] && return 0
-    qg=""; qp=""; [ -r "$GROUPF" ] && read -r qg qp _ < "$GROUPF"; [ "$qg" = video ] && return
-    [ "$(oecint 26)" = 2 ] || return                       # only out of A2, a mode the user chose for the app stays
-    [ "$MARK" -nt "$REF.m" ] && return
-    qp=${qp%,}; grep -qx "$qp" "$QUALAPPS" 2>/dev/null || echo "$qp" >> "$QUALAPPS"
-    : > "$QUALF"; service call oec_service 25 i32 0 i32 1 >/dev/null 2>&1
-    [ "$MARK" -nt "$REF.m" ] && { fast_again; return; }    # touched at that very moment
-    # A clip can start by itself. The panel interrupt counter is nearly still on a still page and gains 60 a second with a
-    # clip; reading it costs nothing, so no screenshots here.
-    sleep 1; i0=$(panel_irq)
-    while sleep 1; [ -f "$QUALF" ]; do
-        [ "$MARK" -nt "$REF.m" ] && return
-        [ "$(cat "$DPMS" 2>/dev/null)" = On ] || return
+quality_on() { ! grep -q '^param quality 0' "$CONF"; }
+fast_on() { : > "$FASTF"; service call SurfaceFlinger 16711782 i32 2308 >/dev/null 2>&1; }      # APPLY_TRANSIENT_UPDATE, A2
+fast_off() {   # the flag goes last: a touch during the call then still finds it gone afterwards and turns A2 on again
+    [ -f "$FASTF" ] || return 1
+    service call SurfaceFlinger 16711783 i32 0 >/dev/null 2>&1
+    rm -f "$FASTF"
+    if touched; then fast_on; fi
+    return 0
+}
+
+# The page has settled: greys back (the firmware repaints by itself), then watch for a clip that starts on its own. The panel
+# interrupt counter hardly moves on a still page and gains 60 a second with a clip; no screenshots here. rc 1 = it moves.
+settle() {
+    mark_now
+    quality_on || { clean_dirty; return 0; }
+    if fast_off; then rm -f "$DIRTYF" "$DIRTM"; else clean_dirty; fi
+    sleep 1; i0=$(panel_irq); n=0
+    while [ "$n" -lt 40 ]; do
+        if [ "$n" -lt 10 ]; then nap=1; else nap=3; fi
+        sleep $nap; n=$((n + 1)); mine || return 0
+        touched && return 0
+        [ "$(cat "$DPMS" 2>/dev/null)" = On ] || return 0
         i1=$(panel_irq)
-        if [ $((i1 - i0)) -ge 30 ]; then
-            fast_again; echo "$(date '+%F %T') smart: picture began to move, fast mode" >> "$LOG"
-            : > "$REF.m"; CHG=100; return 1
-        fi
+        [ $((i1 - i0)) -ge $((nap * 30)) ] && { fast_on; CHG=100; return 1; }
         i0=$i1
     done
+    return 0
 }
 panel_irq() { awk '$NF == "msm_drm" { for (i=2; i<NF; i++) if ($i ~ /^[0-9]+$/) n+=$i; print n; exit }' /proc/interrupts; }
-fast_again() { rm -f "$QUALF"; service call oec_service 25 i32 2 i32 1 >/dev/null 2>&1; }
-
 # After the hand has left and the picture has settled: everything after a swipe, otherwise only the bands that need it.
 clean_dirty() {
     if [ -f "$DIRTYF" ]; then rm -f "$DIRTYF"; gentle_redraw "after moving"; return; fi
@@ -257,9 +265,9 @@ watch_ghosts() {
     : > "$CLEANF"
     (   SP=""; trap '[ -n "$SP" ] && kill $SP 2>/dev/null; exit' TERM INT      # do not leave the long sleep behind
         while :; do
-            : > "$REF.c"; sleep 2
+            mark_now; sleep 2
             [ -f "$FLAG" ] || { rm -f "$CLEANF"; exit; }
-            [ "$MARK" -nt "$REF.c" ] || break
+            touched || break
         done
         rm -f "$CLEANF"
         wait=$STILL1
@@ -277,11 +285,14 @@ apply_profile() {  # group why [scroll]
     done < "$CONF"
     [ -n "$t" ] || { t=3; g=120; s=""; }
     [ "$s" = "-" ] && s=""
+    # with quality on, every stop repaints in greys: the periodic white GC is not needed (books keep theirs)
+    [ "$1" != reader ] && quality_on && g=999
     [ -f "$MOVEF" ] && { g=999; [ "$t" -gt 4 ] && t=4; }      # a clip is playing: no flashes over it, fewer traces
     [ -n "$c" ] || c=30
     d=10; [ "$1" != video ] && [ -s "$MONO" ] && read -r d < "$MONO"
     mode=quality
-    [ "$3" = scroll ] && [ -n "$s" ] && { t=$s; mode=scroll; }
+    # the firmware does a full white GC every <gc> updates; a swipe makes 30 updates a second, so none while swiping
+    [ "$3" = scroll ] && { g=999; mode=scroll; [ -n "$s" ] && t=$s; }
     cur=""; [ -r "$STATE" ] && read -r cur < "$STATE"
     [ "$cur" = "$t/$g/$c/$d/$h" ] && return
     IFS=/ read -r t0 g0 c0 d0 h0 <<EOT
@@ -327,20 +338,38 @@ evaluate() {
         n=0; for ap in $(pidof "$pkg"); do n=$((n + $(dumpsys audio 2>/dev/null | grep 'state:started' | grep -c "/$ap ")));  done
         [ "$n" -gt 0 ] && { group=video; why="$pkg, audio playing"; }
     fi
+    pg=""; pp=""; [ -r "$GROUPF" ] && read -r pg pp _ < "$GROUPF"; pp=${pp%,}
     echo "$group $why" > "$GROUPF"
-    # left by other means than a touch while in Normal: the firmware kept that mode for the app
-    [ ! -f "$QUALF" ] && grep -qx "$pkg" "$QUALAPPS" 2>/dev/null && [ "$(oecint 26)" = 0 ] && fast_again
+    base=$(oecint 26)
+    if quality_on; then
+        # out of A2 once per app (the firmware remembers it); a DU, Regal or X mode chosen by the user stays
+        if [ "$base" = 2 ]; then
+            grep -qx "$pkg" "$QUALAPPS" 2>/dev/null || echo "$pkg" >> "$QUALAPPS"
+            service call oec_service 25 i32 0 i32 1 >/dev/null 2>&1; [ -f "$FASTF" ] && fast_on
+        fi
+    elif [ "$base" = 0 ] && grep -qx "$pkg" "$QUALAPPS" 2>/dev/null; then service call oec_service 25 i32 2 i32 1 >/dev/null 2>&1; fi
+    # video is over: nobody else would take the fast mode off
+    [ "$pg" = video ] && [ "$group" != video ] && watch_tone
+    # another app came to the front: the firmware may have dropped the transient mode with the old one
+    [ "$pp" != "$pkg" ] && [ -f "$FASTF" ] && fast_on
     [ -f "$SCROLLF" ] || { [ "$1" = notone ] || apply_tone "$group"; check_live; }
     if [ -f "$SCROLLF" ]; then apply_profile "$group" "$why" scroll; else apply_profile "$group" "$why"; fi   # a swipe may have begun meanwhile
 }
 
+# first touch line: A2 at once, except in the reader group, where a page turn is better drawn in greys right away
+touch_fast() {
+    tg=""; [ -r "$GROUPF" ] && read -r tg _ < "$GROUPF"
+    [ "$tg" = reader ] || ! quality_on || fast_on
+}
+
 start_scroll() {
-    : > "$SCROLLF"; : > "$MARK"; : > "$DIRTYF"; rm -f "$MOVEF"
+    : > "$SCROLLF"; : > "$DIRTYF"; rm -f "$MOVEF"
+    [ -f "$FASTF" ] || { quality_on && fast_on; }
     read -r g w < "$GROUPF" 2>/dev/null
     apply_profile "${g:-default}" "$w" scroll
     (   while :; do
-            : > "$REF"; sleep 1.5
-            [ "$MARK" -nt "$REF" ] || break
+            mark_now; sleep 1.5
+            touched || break
         done
         restore_quality ) &
 }
@@ -361,7 +390,8 @@ if [ -f "$PIDF" ]; then
     fi
 fi
 echo $$ > "$PIDF"
-cleanup() { [ -f "$QUALF" ] && fast_again; [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"; rm -f "$SCROLLF" "$PAGEF" "$WATCHF" "$CLEANF" "$MOVEF" "$PREVF" "$DIRTM" "$OWNERF"; }
+leave_quality() { fast_off; m=$(oecint 26); [ "$m" = 0 ] && [ -f "$QUALAPPS" ] && service call oec_service 25 i32 2 i32 1 >/dev/null 2>&1; }
+cleanup() { [ -f "$FLAG" ] || leave_quality; [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"; rm -f "$SCROLLF" "$PAGEF" "$WATCHF" "$CLEANF" "$MOVEF" "$PREVF" "$DIRTM" "$OWNERF"; }
 trap 'cleanup; exit 0' TERM INT
 
 THR=60; KEYS=all
@@ -369,13 +399,16 @@ while read -r kind a b _; do
     [ "$kind" = param ] && { [ "$a" = scroll_lines ] && THR=$b; [ "$a" = keys ] && KEYS=$b; }
 done < "$CONF"
 rm -f "$SCROLLF" "$STATE" "$GAINF" "$WATCHF" "$CLEANF" "$DIRTYF" "$MOVEF" "$PREVF" "$DIRTM" /dev/.onyxepd.shot.*
+fast_on; fast_off            # a predecessor may have died in the fast mode
+echo 0 > "$MARK"
 evaluate
-: > "$MARK"; watch_tone          # a clip may already be playing: do not wait for a touch
+watch_tone          # a clip may already be playing: do not wait for a touch
 
 NEXT=0; CNT=0; LASTS=$SECONDS; KC=0; KS=0
+SEQ=0
 getevent -q 2>/dev/null | while [ -f "$FLAG" ]; do
     read -r _line || break
-    : > "$MARK"; [ -f "$QUALF" ] && fast_again
+    SEQ=$((SEQ + 1)); echo "$SEQ" > "$MARK"; [ -f "$FASTF" ] || [ -f "$SCROLLF" ] || touch_fast
     [ -f "$WATCHF" ] || watch_tone; [ -f "$CLEANF" ] || watch_ghosts
     [ -f "$SCROLLF" ] && continue
     case "$_line" in
