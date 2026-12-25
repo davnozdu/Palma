@@ -224,6 +224,11 @@ btcodecs)
     sh /data/adb/modules/onyxepd/btcodec.sh list </dev/null 2>/dev/null | while read -r n st; do printf '%s"%s":%s' "$sep" "$n" "$([ "$st" = on ] && echo 1 || echo 0)"; sep=","; done
     printf '}}\n'
     ;;
+stereo)
+    ST=/data/adb/modules/onyxepd/stereo.sh; er=0
+    case "$(getv val)" in 0) sh $ST set 0 </dev/null >/dev/null 2>&1 || er=1 ;; 1) sh $ST set 1 </dev/null >/dev/null 2>&1 || er=1 ;; esac
+    printf '{"on":%s,"err":%s}\n' "$([ -f /data/adb/modules/onyxepd/system/vendor/lib/soundfx/libpalmafx.so ] && echo 1 || echo 0)" "$er"
+    ;;
 idlewl)
     # Apps excluded from deep sleep (Doze): /data/adb/onyxepd.idlewl, applied live and at every boot by service.sh
     WL=/data/adb/onyxepd.idlewl

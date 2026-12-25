@@ -143,6 +143,12 @@
 </div>
 
 <div class="card">
+  <h2>Динамики</h2>
+  <div class="row"><button id="stereo">Стерео на двух динамиках</button></div>
+  <div class="hint">Играют оба динамика: основной и верхний. Верхний слабее, поэтому его громкость и тембр выравниваются автоматически. На наушники и звонки не влияет. Изменение применяется после перезагрузки.</div>
+</div>
+
+<div class="card">
   <h2>Звук по Bluetooth</h2>
   <div class="row">
     <button data-btmode="hw">Аппаратный (AAC)</button>
@@ -371,6 +377,9 @@ setInterval(() => { if (!busy && !document.hidden) refresh(); }, 30000);
 // Bluetooth-кодеки
 function renderBt(r) { const ax = 'aptx' in (r.codecs || {}); $('[data-bt="aptx"]').hidden = $('#aptxyes').hidden = !ax; $('#aptxno').hidden = ax; $('[data-btmode="hw"]').textContent = ax ? 'Аппаратный (AAC, aptX)' : 'Аппаратный (AAC)'; $$('[data-btmode]').forEach(b => b.classList.toggle('on', r.mode === b.dataset.btmode)); $$('[data-bt]').forEach(b => b.classList.toggle('on', !!(r.codecs || {})[b.dataset.bt])); }
 async function btCall(q, msg) { if (msg) toast(msg); try { renderBt(await api('action=btcodecs' + q)); } catch (e) { toast('ошибка: ' + e.message); } }
+async function stereoCall(q) { try { const r = await api('action=stereo' + q); $('#stereo').classList.toggle('on', !!r.on); if (q) toast(r.err ? 'эта прошивка не поддерживается' : 'применится после перезагрузки'); } catch (e) { toast('ошибка: ' + e.message); } }
+$('#stereo').onclick = () => stereoCall('&val=' + ($('#stereo').classList.contains('on') ? 0 : 1));
+stereoCall('');
 $$('[data-btmode]').forEach(b => b.onclick = () => btCall('&mode=' + b.dataset.btmode, 'применится после перезагрузки'));
 $$('[data-bt]').forEach(b => b.onclick = () => btCall('&codec=' + b.dataset.bt + '&val=' + (b.classList.contains('on') ? 'off' : 'on'), 'применится после перезагрузки'));
 btCall('');

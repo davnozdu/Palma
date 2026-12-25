@@ -14,7 +14,7 @@ fi
 
 # executable scripts, plain data files
 set_perm_recursive "$MODPATH" 0 0 0755 0644
-for f in ctl.sh service.sh tcon.sh smartd.sh wake.sh autolight.sh boostd.sh cpud.sh pin.sh camcct.sh homeguard.sh keepalive.sh audioboost.sh respawn.sh restart.sh btcodec.sh btpatch.sh btldacsw.sh btaptx.sh uninstall.sh; do
+for f in ctl.sh service.sh tcon.sh smartd.sh wake.sh autolight.sh boostd.sh cpud.sh pin.sh camcct.sh homeguard.sh keepalive.sh audioboost.sh respawn.sh restart.sh btcodec.sh btpatch.sh btldacsw.sh btaptx.sh stereo.sh uninstall.sh; do
   [ -f "$MODPATH/$f" ] && set_perm "$MODPATH/$f" 0 0 0755
 done
 set_perm "$MODPATH/webroot/cgi-bin/api" 0 0 0755
@@ -79,6 +79,12 @@ if [ "$BT_APTX" = 1 ] && [ -f "$MODPATH/system/lib64/libbluetooth_qti_jni.so" ];
     ui_print "  aptX encoder could not be installed, aptX stays off"
   fi
 fi
+
+# Both speakers (main + earpiece) as a stereo pair with a balance filter, see stereo.sh. Also after the loudness step.
+. "$MODPATH/stereo.sh"
+if [ "$(cat /data/adb/onyxepd.stereo 2>/dev/null)" = 0 ]; then ui_print "- Speakers: stock (one speaker)"
+elif stereo_build "$MODPATH" 1; then ui_print "- Speakers: stereo on both speakers"
+else ui_print "  Stereo skipped (sound files of this firmware are not as expected)"; fi
 
 # first install only: enable the two features that make the difference; never overwrite the user's own files.
 [ -f /data/adb/onyxepd.tcon ] || { echo "black=192" > /data/adb/onyxepd.tcon; ui_print "- TCON A2 black threshold 0xC0 (crisper text) enabled"; }
