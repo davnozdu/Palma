@@ -6,6 +6,8 @@
 #   audio is playing, then sets A2 frame count (turbo) and gcInterval through the OEC service.
 # * Swipe detection: a flood of touch lines (>= scroll_lines within one second) switches to the group's fast
 #   "scroll" turbo at once; when touches stop for ~1.5 s the group's quality profile returns.
+# * Text density (ctl.sh mono, /data/adb/onyxepd.mono) follows too: the chosen value everywhere, firmware 10 for video.
+# * Dither threshold (param dither, default 128): the firmware's 255 for ordinary apps makes pictures grainy.
 # Config /data/adb/onyxepd.smart is re-read on every decision, so edits apply live. Nothing is written to /data
 # except the log line on a change.
 #
@@ -18,6 +20,7 @@ CONF=/data/adb/onyxepd.smart
 HOLD=/data/adb/onyxepd.smart.hold
 PIDF=/data/adb/onyxepd.smart.pid
 LOG=/data/adb/onyxepd.log
+MONO=/data/adb/onyxepd.mono
 STATE=/dev/.onyxepd.smart.cur
 GROUPF=/dev/.onyxepd.smart.group
 SCROLLF=/dev/.onyxepd.smart.scroll
@@ -34,6 +37,7 @@ profile video 6 999 - 30
 profile default 3 120 5 60
 profile launcher 6 120 6 60
 app com.flyersoft.moonreaderp reader paging
+app com.onyx.kreader reader paging
 app org.telegram.messenger social video
 app com.android.chrome news video
 app com.microsoft.emmx news video
@@ -49,28 +53,43 @@ app com.google.android.apps.magazines news video
 app com.google.android.googlequicksearchbox news video
 param scroll_lines 60
 param keys all
+param dither 128
 EOT
 }
 [ -s "$CONF" ] || default_conf > "$CONF"
 
 apply_profile() {  # group why [scroll]
-    t=""; g=""; s=""; c=""
+    t=""; g=""; s=""; c=""; h=128
     while read -r kind n tt gg ss cc _; do
-        [ "$kind" = profile ] && [ "$n" = "$1" ] && { t=$tt; g=$gg; s=$ss; c=$cc; break; }
+        [ "$kind" = param ] && [ "$n" = dither ] && h=$tt
+        [ "$kind" = profile ] && [ "$n" = "$1" ] && { t=$tt; g=$gg; s=$ss; c=$cc; }
     done < "$CONF"
     [ -n "$t" ] || { t=3; g=120; s=""; }
     [ "$s" = "-" ] && s=""
     [ -n "$c" ] || c=30
+    d=10; [ "$1" != video ] && [ -s "$MONO" ] && read -r d < "$MONO"
     mode=quality
     [ "$3" = scroll ] && [ -n "$s" ] && { t=$s; mode=scroll; }
     cur=""; [ -r "$STATE" ] && read -r cur < "$STATE"
-    [ "$cur" = "$t/$g/$c" ] && return
+    [ "$cur" = "$t/$g/$c/$d/$h" ] && return
     service call oec_service 42 i32 "$t" i32 1 >/dev/null 2>&1
     service call oec_service 46 i32 "$g" i32 1 >/dev/null 2>&1
     service call oec_service 31 i32 "$c" i32 1 >/dev/null 2>&1
-    echo "$t/$g/$c" > "$STATE"
-    echo "$(date '+%F %T') smart: $1 $mode turbo=$t gc=$g contrast=$c ($2)" >> "$LOG"
-    [ "$ONCE" = 1 ] && echo "decision: $1 $mode turbo=$t gc=$g contrast=$c ($2)"
+    service call oec_service 37 i32 "$d" i32 1 >/dev/null 2>&1
+    service call oec_service 53 i32 "$h" i32 1 >/dev/null 2>&1
+    echo "$t/$g/$c/$d/$h" > "$STATE"
+    echo "$(date '+%F %T') smart: $1 $mode turbo=$t gc=$g contrast=$c density=$d dither=$h ($2)" >> "$LOG"
+    [ "$ONCE" = 1 ] && echo "decision: $1 $mode turbo=$t gc=$g contrast=$c density=$d dither=$h ($2)"
+}
+
+oecint() { printf '%d' "0x$(service call oec_service "$1" 2>/dev/null | awk '{print $3; exit}')" 2>/dev/null; }
+
+# The firmware puts its own values back when it starts some apps, so what we applied last is not proof of what is set now:
+# forget it if the live values differ, and the profile is applied again.
+check_live() {
+    [ -r "$STATE" ] || return
+    read -r cur < "$STATE"
+    [ "$cur" = "$(oecint 43)/$(oecint 47)/$(oecint 32)/$(oecint 38)/$(oecint 52)" ] || rm -f "$STATE"
 }
 
 evaluate() {
@@ -92,7 +111,7 @@ evaluate() {
         [ "$n" -gt 0 ] && { group=video; why="$pkg, audio playing"; }
     fi
     echo "$group $why" > "$GROUPF"
-    if [ -f "$SCROLLF" ]; then apply_profile "$group" "$why" scroll; else apply_profile "$group" "$why"; fi
+    if [ -f "$SCROLLF" ]; then apply_profile "$group" "$why" scroll; else check_live; apply_profile "$group" "$why"; fi
 }
 
 start_scroll() {

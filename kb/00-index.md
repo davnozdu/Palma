@@ -35,3 +35,4 @@ framework-res.apk, kallsyms.txt, w.wbf, логи.
 
   13-modem.md             модем: подсистема жива, но GSM-железа на плате нет- 16-final-tuning.md      итоговая настройка: BLACK 0xC0, turbo по группам, smartd
 - [19. Bluetooth-кодеки: причины и решение](19-bt-codecs-solved.md)
+- [20. Аппаратный aptX: работает (донорские файлы + перезапуск ADSP)](20-bt-aptx-hardware.md)

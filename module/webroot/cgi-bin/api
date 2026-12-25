@@ -46,7 +46,7 @@ cpu_profile_name() {
 
 status_json() {
     m=$(h2d "$(g 26)"); t=$(h2d "$(g 43)"); d=$(h2d "$(g 45)")
-    gc=$(h2d "$(g 47)"); af=$(h2d "$(g 49)")
+    gc=$(h2d "$(g 47)"); af=$(h2d "$(g 49)"); mono=$(h2d "$(g 38)"); is_uint "$mono" || mono=10
     a2=$(sed -n 's/^a2type=//p' /data/adb/onyxepd.a2 2>/dev/null | head -1)
     is_int "$a2" || a2=-1
     mod=0; [ -d /sys/module/onyxepd ] && mod=1
@@ -68,8 +68,8 @@ status_json() {
     ct=$(cat /sys/class/backlight/onyx_bl_ct/brightness 2>/dev/null); is_uint "$ct" || ct=0
     cml=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null)
     cmb=$(cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq 2>/dev/null)
-    printf '{"mode":%s,"mode_name":"%s","turbo":%s,"anim":%s,"gc":%s,"af":%s,"a2type":%s,"module":%s,"pin":%s,"preset":"%s","cpud":%s,"cprof":"%s","cur_l":"%s","cur_b":"%s","br":%s,"ct":%s,"autolight":%s,"lux":"%s","ctbias":%s,"ctmix":%s,"cam":%s,"cct":%s,"hold":%s,"held":%s,"radios":%s}\n' \
-        "${m:--1}" "$(mode_name "$m")" "${t:--1}" "${d:--1}" "${gc:--1}" "${af:--1}" \
+    printf '{"mode":%s,"mode_name":"%s","turbo":%s,"anim":%s,"gc":%s,"af":%s,"mono":%s,"a2type":%s,"module":%s,"pin":%s,"preset":"%s","cpud":%s,"cprof":"%s","cur_l":"%s","cur_b":"%s","br":%s,"ct":%s,"autolight":%s,"lux":"%s","ctbias":%s,"ctmix":%s,"cam":%s,"cct":%s,"hold":%s,"held":%s,"radios":%s}\n' \
+        "${m:--1}" "$(mode_name "$m")" "${t:--1}" "${d:--1}" "${gc:--1}" "${af:--1}" "$mono" \
         "$a2" "$mod" "$(pin_state)" "$pre" \
         "$([ -f /data/adb/onyxepd.cpud ] && echo 1 || echo 0)" "$cprof" "${cml:--}" "${cmb:--}" \
         "$br" "$ct" "$al" "${lx:-?}" "$bias" "$mix" "$cam" "$cct" "$hold" "$held" "$([ -f /data/adb/onyxepd.smart_radios ] && echo 1 || echo 0)"
@@ -103,6 +103,7 @@ preset)
 set)
     k=$(getv key); v=$(getv val)
     case "$k" in
+    mono) is_uint "$v" && sh "$CTL" mono "$v" >/dev/null 2>&1 ;;
     mode|turbo|gc|af|anim|a2type)
         if is_uint "$v"; then
             sh "$CTL" set "$k" "$v" >/dev/null 2>&1
@@ -211,7 +212,7 @@ restore)
     ;;
 btcodecs)
     c=$(getv codec); v=$(getv val)
-    case "$c" in aac|ldac)
+    case "$c" in aac|ldac|aptx)
         case "$v" in on|off) sh /data/adb/modules/onyxepd/btcodec.sh set "$c" "$v" </dev/null >/dev/null 2>&1 ;; esac ;;
     esac
     case "$(getv mode)" in hw) sh /data/adb/modules/onyxepd/btcodec.sh mode hw </dev/null >/dev/null 2>&1 ;; sw) sh /data/adb/modules/onyxepd/btcodec.sh mode sw </dev/null >/dev/null 2>&1 ;; esac

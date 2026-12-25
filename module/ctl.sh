@@ -7,6 +7,7 @@
 #   ctl.sh gc <n>                  shortcut: gcInterval (1..999, firmware does not clamp)
 #   ctl.sh turbo <0..6>            shortcut: turbo
 #   ctl.sh a2type <0..3>           driver A2 variant (/sys/class/ebc/a2_mode_type)
+#   ctl.sh mono <10..18>           text density (OEC monoLevel): 10 = firmware, higher = bolder text
 #   ctl.sh pin on|off [seconds]    hold the driver in UI scheme 2 (no full flashes)
 #   ctl.sh web start|stop [port]   web UI (default 8420), served by magisk busybox
 #   ctl.sh wf <mode> <idx>         waveform table override (decimal or 0x hex)
@@ -19,6 +20,7 @@ P=/sys/module/onyxepd/parameters
 CONF=/data/adb/onyxepd.conf
 MODDIR=/data/adb/modules/onyxepd
 PINFLAG=/data/adb/onyxepd.pin
+MONO=/data/adb/onyxepd.mono      # own file: apply_preset rewrites $CONF at every boot
 MP=/sys/module/msm_performance/parameters/cpu_min_freq
 
 oec() { service call oec_service "$@" >/dev/null 2>&1; }
@@ -140,6 +142,12 @@ gc)    is_uint "$2" || { echo "usage: ctl.sh gc <n>"; exit 1; }; oec 46 i32 "$2"
 gcscroll) is_uint "$2" || { echo "usage: ctl.sh gcscroll <n>"; exit 1; }; oec 28 i32 "$2" i32 1; echo "gc_after_scrolling=$2" ;;
 turbo) is_uint "$2" || { echo "usage: ctl.sh turbo <0..6>"; exit 1; }; oec 42 i32 "$2" i32 1; echo "turbo=$2" ;;
 a2type) is_uint "$2" || { echo "usage: ctl.sh a2type <0..3>"; exit 1; }; set_a2type "$2" ;;
+mono)
+    is_uint "$2" && [ "$2" -ge 10 ] && [ "$2" -le 18 ] || { echo "usage: ctl.sh mono <10..18>"; exit 1; }
+    oec 37 i32 "$2" i32 1
+    if [ "$2" = 10 ]; then rm -f "$MONO"; else echo "$2" > "$MONO"; fi
+    rm -f /dev/.onyxepd.smart.cur      # smart mode re-applies its profile (video keeps 10)
+    echo "mono=$(h2d "$(oecget 38)")" ;;
 scheme) echo "${2:-2}" > /sys/class/ebc/scheme && echo "scheme=${2:-2}" ;;
 pin)
     case "$2" in
@@ -322,6 +330,7 @@ restore)
     oec 46 i32 20 i32 1
     oec 48 i32 10 i32 1
     oec 44 i32 50 i32 1
+    oec 37 i32 10 i32 1; rm -f "$MONO"
     set_a2type 0
     : > "$CONF"
     echo "restored firmware defaults (mode 0, turbo 0, gc 20, af 10, anim 50)"
@@ -386,7 +395,7 @@ smart)
     SC=/data/adb/onyxepd.smart
     case "$2" in
     on|1)  sp=$(cat /data/adb/onyxepd.smart.pid 2>/dev/null); [ -n "$sp" ] && [ -d "/proc/$sp" ] && { echo "smart profile: already on"; exit 0; }; date +%s > /data/adb/onyxepd.smart.on; setsid sh "$MODDIR/smartd.sh" </dev/null >/dev/null 2>&1 & echo "smart profile: on" ;;
-    off|0) rm -f /data/adb/onyxepd.smart.on /data/adb/onyxepd.smart.hold; sp=$(cat /data/adb/onyxepd.smart.pid 2>/dev/null); [ -n "$sp" ] && pkill -P "$sp" 2>/dev/null; kill_by_pidfile /data/adb/onyxepd.smart.pid smartd.sh; echo "smart profile: off" ;;
+    off|0) rm -f /data/adb/onyxepd.smart.on /data/adb/onyxepd.smart.hold; sp=$(cat /data/adb/onyxepd.smart.pid 2>/dev/null); [ -n "$sp" ] && pkill -P "$sp" 2>/dev/null; kill_by_pidfile /data/adb/onyxepd.smart.pid smartd.sh; echo "smart profile: off"; [ -s "$MONO" ] && oec 37 i32 "$(cat "$MONO")" i32 1 ;;
     once)  sh "$MODDIR/smartd.sh" once ;;
     list)  [ -s "$SC" ] || sh "$MODDIR/smartd.sh" once >/dev/null; cat "$SC" ;;
     auto)  # sort installed third-party apps into groups by package name; keeps existing assignments
@@ -411,10 +420,11 @@ smart)
         is_uint "$4" && is_uint "$5" || { echo "usage: ctl.sh smart prof <group> <turbo 0-6> <gc> [scroll_turbo|-] [contrast]"; exit 1; }
         awk -v g="$3" -v l="profile $3 $4 $5 ${6:--} ${7:-30}" '$1=="profile" && $2==g {print l; next} {print}' "$SC" > "$SC.tmp" && mv "$SC.tmp" "$SC"
         echo "profile $3 = turbo $4 gc $5 scroll ${6:--} contrast ${7:-30}" ;;
-    param) # smart param <scroll_lines|keys> <value>
+    param) # smart param <scroll_lines|keys|dither> <value>
         case "$3:$4" in
         scroll_lines:[0-9]*|keys:all|keys:paging) ;;
-        *) echo "usage: ctl.sh smart param scroll_lines <n> | keys all|paging"; exit 1 ;;
+        dither:*) is_uint "$4" && [ "$4" -le 255 ] || { echo "usage: ctl.sh smart param dither <0..255>"; exit 1; } ;;
+        *) echo "usage: ctl.sh smart param scroll_lines <n> | keys all|paging | dither <0..255>"; exit 1 ;;
         esac
         grep -v "^param $3 " "$SC" > "$SC.tmp"; echo "param $3 $4" >> "$SC.tmp"; mv "$SC.tmp" "$SC"; echo "param $3 = $4" ;;
     hold)  # smart hold <group>: force a group while the current app stays in front

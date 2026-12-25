@@ -26,11 +26,13 @@ APTXTWSPLUS, LDAC (`mSplitA2DPSourceLdac`, `mSplitA2DPSinkAptxHd`, ...), плю�
 - `/system/lib64/libldacBT_enc.so`, `libldacBT_abr.so` (+ 32-битные, + копии в APEX vndk v30).
 - `/vendor/dsp/adsp/LdacModule.so.1` — модуль DSP, то есть LDAC может работать с offload в аудио-DSP.
 
-## aptX — работает через offload, библиотек в системе нет и не нужно
+## aptX — работает через offload только с донорским модулем DSP (см. kb/20)
 
-Энкодер aptX/aptX HD при A2DP offload исполняется в контроллере/DSP, поэтому `libaptX_encoder.so`
-в userspace отсутствует. Блобы нужны только если отключать offload — это шаг назад.
-Это частая причина ложного вывода «aptX нет»: библиотек нет, но капабилити заявлены и работают.
+Энкодер aptX при A2DP offload исполняет DSP (AVS-модуль `capi_v2_aptX_Classic.so`), поэтому
+`libaptX_encoder.so` в userspace отсутствует. Но одного «offload включён» мало: в прошивке Palma
+нет самого DSP-модуля и нет строки в `adsp_avs_config.acdb`, поэтому до v1.18 aptX согласовывался
+и молчал. С файлами от Motorola (та же платформа) и перезапуском ADSP играет аппаратно — детали,
+адреса и доказательства в kb/20-bt-aptx-hardware.md.
 
 ## aptX Adaptive / Snapdragon Sound — недостижимо
 

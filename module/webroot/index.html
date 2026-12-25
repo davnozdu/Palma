@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light only">
 <title>onyxepd — экран и свет</title>
 <style>
+    [hidden] { display: none !important; }
   /* E-Ink: только чёрное на белом, никаких анимаций, теней, градиентов и серых
      полутонов. Выбранное состояние — инверсия (белое на чёрном) и галочка. */
   :root { color-scheme: light only; }
@@ -89,6 +90,11 @@
 
 <div class="card">
   <h2>Тонкая настройка</h2>
+  <div class="field"><span>Плотность текста (10 — как в прошивке)</span><span class="val" id="monov">–</span></div>
+  <div class="slider"><button class="step" data-step="mono:-2">−</button>
+    <input type="range" id="mono" min="10" max="18" step="2">
+    <button class="step" data-step="mono:2">+</button></div>
+  <div class="hint">Больше — буквы жирнее. Чтобы увидеть разницу, прокрутите текст.</div>
   <div class="field"><span>gcInterval — чистка каждые N</span><span class="val" id="gcv">–</span></div>
   <div class="slider"><button class="step" data-step="gc:-1">−</button>
     <input type="range" id="gc" min="1" max="60" step="1">
@@ -139,9 +145,10 @@
   <div class="row" id="btrow">
     <button data-bt="aac">AAC</button>
     <button data-bt="ldac">LDAC</button>
+    <button data-bt="aptx" hidden>aptX</button>
   </div>
   <div class="hint">Включено подсвечено. SBC включён всегда, он обязателен. Изменение применяется после перезагрузки.
-    aptX отключён: в прошивке Palma нет его кодировщика, звука не было бы. Наушники с aptX играют через AAC.</div>
+    <span id="aptxno">aptX отключён: в прошивке Palma нет его кодировщика. Наушники с aptX играют через AAC.</span><span id="aptxyes" hidden>aptX кодирует звуковой процессор; наушники с aptX выбирают его сами.</span></div>
 </div>
 
 <div class="card">
@@ -200,7 +207,7 @@ async function api(q) {
   return r.json();
 }
 
-const SLIDERS = ['br', 'ct', 'bias', 'gc', 'turbo', 'a2type'];
+const SLIDERS = ['br', 'ct', 'bias', 'gc', 'turbo', 'a2type', 'mono'];
 
 function setSlider(id, v) {
   if (busy) return;                      // не двигаем ползунок под пальцем
@@ -230,6 +237,7 @@ function render(s) {
   setSlider('gc', s.gc > 0 ? s.gc : 20);
   setSlider('turbo', s.turbo >= 0 ? s.turbo : 0);
   setSlider('a2type', s.a2type >= 0 ? s.a2type : 0);
+  setSlider('mono', s.mono || 10);
   $('#al').classList.toggle('on', !!s.autolight);
   $('#mix').classList.toggle('on', !!s.ctmix);
   $('#cam').classList.toggle('on', !!s.cam);
@@ -269,7 +277,7 @@ function apply(id) {
   const v = $('#' + id).value;
   if (id === 'br' || id === 'ct') return call(`action=light&${id}=${v}`);
   if (id === 'bias') return call('action=bias&val=' + v);
-  return call(`action=set&key=${id}&val=${v}`, id + ' = ' + v);
+  return call(`action=set&key=${id}&val=${v}`, (id === 'mono' ? 'плотность текста' : id) + ' = ' + v);
 }
 for (const id of SLIDERS) {
   const el = $('#' + id);
@@ -342,7 +350,7 @@ refresh();
 setInterval(() => { if (!busy && !document.hidden) refresh(); }, 30000);
 
 // Bluetooth-кодеки
-function renderBt(r) { $$('[data-btmode]').forEach(b => b.classList.toggle('on', r.mode === b.dataset.btmode)); $$('[data-bt]').forEach(b => b.classList.toggle('on', !!(r.codecs || {})[b.dataset.bt])); }
+function renderBt(r) { const ax = 'aptx' in (r.codecs || {}); $('[data-bt="aptx"]').hidden = $('#aptxyes').hidden = !ax; $('#aptxno').hidden = ax; $('[data-btmode="hw"]').textContent = ax ? 'Аппаратный (AAC, aptX)' : 'Аппаратный (AAC)'; $$('[data-btmode]').forEach(b => b.classList.toggle('on', r.mode === b.dataset.btmode)); $$('[data-bt]').forEach(b => b.classList.toggle('on', !!(r.codecs || {})[b.dataset.bt])); }
 async function btCall(q, msg) { if (msg) toast(msg); try { renderBt(await api('action=btcodecs' + q)); } catch (e) { toast('ошибка: ' + e.message); } }
 $$('[data-btmode]').forEach(b => b.onclick = () => btCall('&mode=' + b.dataset.btmode, 'применится после перезагрузки'));
 $$('[data-bt]').forEach(b => b.onclick = () => btCall('&codec=' + b.dataset.bt + '&val=' + (b.classList.contains('on') ? 'off' : 'on'), 'применится после перезагрузки'));

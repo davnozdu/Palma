@@ -14,7 +14,7 @@ fi
 
 # executable scripts, plain data files
 set_perm_recursive "$MODPATH" 0 0 0755 0644
-for f in ctl.sh service.sh tcon.sh smartd.sh wake.sh autolight.sh boostd.sh cpud.sh pin.sh camcct.sh homeguard.sh keepalive.sh audioboost.sh respawn.sh restart.sh btcodec.sh btpatch.sh btldacsw.sh uninstall.sh; do
+for f in ctl.sh service.sh tcon.sh smartd.sh wake.sh autolight.sh boostd.sh cpud.sh pin.sh camcct.sh homeguard.sh keepalive.sh audioboost.sh respawn.sh restart.sh btcodec.sh btpatch.sh btldacsw.sh btaptx.sh uninstall.sh; do
   [ -f "$MODPATH/$f" ] && set_perm "$MODPATH/$f" 0 0 0755
 done
 set_perm "$MODPATH/webroot/cgi-bin/api" 0 0 0755
@@ -23,6 +23,8 @@ set_perm "$MODPATH/webroot/cgi-bin/api" 0 0 0755
 # and cannot map vendor codecs to an index. We patch the user's OWN libraries (nothing proprietary is shipped), and only
 # after the expected bytes are verified; on any other firmware the patch is skipped and the module still installs.
 . "$MODPATH/btpatch.sh"
+. "$MODPATH/btaptx.sh"
+BT_APTX=0; aptx_have && BT_APTX=1
 BTOFF=$(sed -n 's/^off=//p' /data/adb/onyxepd.bt 2>/dev/null | tail -1)
 BTMODE=$(sed -n 's/^mode=//p' /data/adb/onyxepd.bt 2>/dev/null | tail -1); [ "$BTMODE" = sw ] || BTMODE=hw
 mkdir -p "$MODPATH/system/lib64" "$MODPATH/system/system_ext/lib64"
@@ -66,6 +68,16 @@ elif [ -f "$MODPATH/system/lib64/libbluetooth_qti_jni.so" ]; then
   case " $BTOFF " in *" ldac "*) ;; *) BTOFF="${BTOFF:+$BTOFF }ldac" ;; esac
   bt_set_disabled "$MODPATH/system/lib64/libbluetooth_qti_jni.so" "$BTOFF" hw
   ui_print "  LDAC output skipped (different firmware), LDAC switched off"
+fi
+
+# Hardware aptX: only with the user's own encoder files. Also after the loudness step.
+if [ "$BT_APTX" = 1 ] && [ -f "$MODPATH/system/lib64/libbluetooth_qti_jni.so" ]; then
+  if aptx_install "$MODPATH"; then
+    ui_print "- Bluetooth: aptX encoder found, hardware aptX is available"
+  else
+    BT_APTX=0; bt_set_disabled "$MODPATH/system/lib64/libbluetooth_qti_jni.so" "$BTOFF" "$BTMODE"
+    ui_print "  aptX encoder could not be installed, aptX stays off"
+  fi
 fi
 
 # first install only: enable the two features that make the difference; never overwrite the user's own files.

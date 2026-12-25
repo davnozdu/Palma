@@ -70,6 +70,7 @@ while [ $i -lt 60 ]; do
     break
 done
 echo "oec ready after $((i * 2))s (gcInterval reply $V)"
+[ -s /data/adb/onyxepd.mono ] && sh "$CTL" mono "$(cat /data/adb/onyxepd.mono)"
 
 if [ -s "$CONF" ]; then
     if [ -f /data/adb/onyxepd.failed ]; then

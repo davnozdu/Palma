@@ -40,11 +40,21 @@
 
 **Ловушки:** установщик работает в busybox Magisk, там у `grep` нет `-a` и `-b`. `dumpsys media.audio_policy | grep -q` убивает аудиосервис сигналом 13 (обрыв вывода): сначала писать в файл. После установки `/vendor` показывает наш оверлей, заводская политика хранится в `/data/adb/onyxepd.policy.stock`.
 
-## aptX не работает и отключён (v1.18, проверено на Noble FoKus Apollo)
-Чип заявляет aptX и Adaptive (`AdapterProperties: mSplitA2DPSource*`), стек ставит им `HW mode`, контроллер принимает `fc0a/0a` и `fc0a/08` со статусом 0. Но при запуске звуковой процессор не находит кодировщик: `AVCS_CMD_LOAD__MODULES failed`, `encoder load for port 0x400e failed`, `pcm_prepare returned -1`. HAL останавливает поток, плеер пробует снова, цикл около 300 мс, звука нет. В `/vendor/dsp/adsp` есть модули AAC и LDAC, aptX нет ни одного; `libaptX_encoder.so` и `libaptXHD_encoder.so` тоже нет. aptX HD и TWS+ не заявляет и чип.
+## aptX: в v1.18 отключён, но аппаратно ОН РАБОТАЕТ (проверено 25.12.2026, см. kb/20)
 
-Наушники с aptX выбирали его сами (4001 против 1001 у AAC) и молчали. Пещера JNI теперь всегда даёт всем вариантам aptX приоритет -1. Утверждения выше о том, что aptX работает аппаратно, неверны: `HW mode` в журнале означает только намерение стека.
+Чип заявляет aptX и Adaptive (`AdapterProperties: mSplitA2DPSource*`), стек ставит им `HW mode`, контроллер принимает `fc0a/0a` и `fc0a/08` со статусом 0. При запуске звуковой процессор не находит кодировщик: `AVCS_CMD_LOAD__MODULES failed status[ADSP_EFAILED]`, `encoder load for port 0x400e failed`, `pcm_prepare returned -1`. HAL останавливает поток, плеер пробует снова, цикл около 300 мс, звука нет. В `/vendor/dsp/adsp` есть модули AAC и LDAC, aptX нет ни одного; `libaptX_encoder.so` и `libaptXHD_encoder.so` тоже нет. aptX HD и TWS+ не заявляет и чип.
 
-Опыт с донором (временно, без записи в раздел): `capi_v2_aptX_Classic.so` и `adsp_avs_config.acdb` с Motorola на той же платформе bengal. Загрузчик ACDB список читает, но `AVCS_CMD_LOAD__MODULES` всё равно падает, а `core_get_license_status` для модуля `0x131ff` возвращает `0x15` (похоже на ADSP_ENOTEXIST, лицензии нет). Проверку лицензии не обходим, файлы Qualcomm в репозиторий не кладём.
+Наушники с aptX выбирали его сами (4001 против 1001 у AAC) и молчали. В v1.18 пещера JNI даёт всем вариантам aptX приоритет -1 (это и осталось в релизе).
+
+**Поправка от 25.12.2026 (полностью — kb/20-bt-aptx-hardware.md):** «нет лицензии» — ложный след.
+`core_get_license_status = 0x15` (ADSP_ENOTEXIST) ядро получает по mixer-контролу «APTX Dec License»
+на каждой загрузке, к загрузке модулей это отношения не имеет; реальная ошибка была `ADSP_EFAILED`.
+Причина — ADSP читает `adsp_avs_config.acdb` (реестр модулей AMDB) один раз при своём старте.
+Если положить `capi_v2_aptX_Classic.so` в `/vendor/lib/rfsa/adsp/` (там его ищет DSP: путь в
+`ADSP_LIBRARY_PATH` из `libadsprpc.so`) и `adsp_avs_config.acdb` в корень `/vendor/etc/acdbdata/`
+(это `ADSP_AVS_CFG_PATH`), а затем перезапустить ADSP (`echo 1 > /sys/kernel/boot_adsp/ssr`),
+модуль загружается и aptX Classic играет аппаратно (offload, 44.1 кГц/16 бит, звук проверен на слух).
+До рестарта ADSP — 39 отказов `ADSP_EFAILED`, после — ни одного. Файлы Motorola — только локально
+на устройстве, в репозиторий и релизный zip их не кладём.
 
 **Прошивка Bluetooth-чипа:** в kb/17 сказано, что после опытов родные файлы возвращены, но до 25.12.2026 в разделе `bluetooth_a` лежали чужие (`crbtfw21.tlv` 177 060 байт, 2.1.3). Родная: 229 860 байт, `BTFM.CHE.2.1.5-00271-QCACHROMZ-1`, md5 `5a8e3026a24274bcbd4b99bba115e0c5`; `crnv21.bin` md5 `60e78146120918bd9de87f6496f1ce67`.

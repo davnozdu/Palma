@@ -1,13 +1,12 @@
 #!/system/bin/sh
-# Bluetooth audio codec control (BOOX Palma). Codecs: aac, ldac (SBC is mandatory and always on).
+# Bluetooth audio codec control (BOOX Palma). Codecs: aac, ldac, aptx (SBC is mandatory and always on).
 #   btcodec.sh status
 #   btcodec.sh set <codec> on|off     switch a codec on or off for every headset; takes effect after a reboot
 #   btcodec.sh list                   "codec on|off" per line (used by the WebUI)
 #   btcodec.sh mode [hw|sw]           hw = AAC encoded by the audio DSP (default), sw = LDAC encoded by the CPU; after a reboot
 #   btcodec.sh aacvbr on|off          AAC variable bit rate ("on" is what makes AAC selectable for modern headsets)
 #   btcodec.sh apply                  boot hook: AAC VBR property
-# aptX in any variant is always off (see bt_set_disabled in btpatch.sh): the firmware has no encoder for it, neither in the
-# audio DSP nor in software, so headphones that picked it were silent.
+# aptX (Classic, on the DSP) is a codec here only when its encoder is installed, see btaptx.sh.
 MODDIR=${0%/*}
 CONF=/data/adb/onyxepd.bt
 JNI="$MODDIR/system/lib64/libbluetooth_qti_jni.so"
@@ -17,6 +16,8 @@ P_VBR=persist.vendor.qcom.bluetooth.aac_vbr_ctl.enabled
 getc() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1; }
 setc() { grep -v "^$1=" "$CONF" 2>/dev/null > "$CONF.tmp"; echo "$1=$2" >> "$CONF.tmp"; mv "$CONF.tmp" "$CONF"; }
 . "$MODDIR/btldacsw.sh"
+. "$MODDIR/btaptx.sh"
+BT_APTX=0; aptx_ready "$MODDIR" && { BT_APTX=1; ALL="$ALL aptx"; }
 # LDAC without its audio output (other firmware) would connect and stay silent: it counts as off there
 is_off() { [ "$1" = ldac ] && ! lsw_ready "$MODDIR" && return 0; case " $(getc off) " in *" $1 "*) return 0 ;; esac; return 1; }
 

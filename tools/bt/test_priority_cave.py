@@ -9,9 +9,10 @@ HIGHEST = 1000000
 MODULE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "module")
 
 
-def build(stock, out, off, mode):
+def build(stock, out, off, mode, aptx=0):
     subprocess.run(["sh", "-c", '. "$1"; bt_build_jni "$2" "$3" "$4" "$5"', "sh",
-                    os.path.join(MODULE, "btpatch.sh"), stock, out, off, mode], check=True)
+                    os.path.join(MODULE, "btpatch.sh"), stock, out, off, mode], check=True,
+                   env={**os.environ, "BT_APTX": str(aptx)})
     return open(out, "rb").read()
 
 
@@ -49,11 +50,11 @@ def main():
     codecs = {"aac": (1, 1001), "aptx": (2, 4001), "aptxhd": (3, 2001), "aptxadaptive": (4, 6001),
               "ldac": (5, 3001), "aptxtws": (6, 5001)}
     with tempfile.TemporaryDirectory() as t:
-        for off, mode in itertools.product(("", "ldac", "aac", "aptx aptxhd", " ".join(codecs)), ("hw", "sw")):
-            lib = build(stock, os.path.join(t, "j.so"), off, mode)
+        for off, mode, aptx in itertools.product(("", "ldac", "aac", "aac aptx ldac", "aptx aptxhd", " ".join(codecs)), ("hw", "sw"), (0, 1)):
+            lib = build(stock, os.path.join(t, "j.so"), off, mode, aptx)
             cases = [("sbc default", 0, 7001, 1), ("sbc by hand", 0, HIGHEST, HIGHEST)]
             for name, (typ, dflt) in codecs.items():
-                gone = name in off.split() or name.startswith("aptx")   # aptX has no encoder: always off
+                gone = name in off.split() or (name == "aptx" and not aptx) or name in ("aptxhd", "aptxadaptive", "aptxtws")
                 cases.append((name + " default", typ, dflt, -1 if gone else (6900 if mode == "sw" else 500) if name == "ldac" else dflt))
                 cases.append((name + " by hand", typ, HIGHEST, -1 if gone else HIGHEST))
             for name, typ, prio, want in cases:
@@ -62,7 +63,7 @@ def main():
                     bad += 1
                     print(f"FAIL off=[{off}] {mode} {name}: {prio} -> {got}, expected {want}")
             # an update rebuilds from the already patched library: must give the same bytes as from stock
-            if build(os.path.join(t, "j.so"), os.path.join(t, "k.so"), off, mode) != lib:
+            if build(os.path.join(t, "j.so"), os.path.join(t, "k.so"), off, mode, aptx) != lib:
                 bad += 1; print(f"FAIL off=[{off}] {mode} rebuild from a patched library differs")
     print("OK" if not bad else f"{bad} failed")
     return bool(bad)
