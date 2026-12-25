@@ -132,12 +132,12 @@ setsid sh "$MODDIR/homeguard.sh" </dev/null >/dev/null 2>&1 & echo "app guard st
 [ -f /data/adb/onyxepd.nokeepalive ] || { setsid sh "$MODDIR/keepalive.sh" </dev/null >/dev/null 2>&1 & echo "playback keepalive started"; }
 # an app that still runs a foreground service (a player) must not be frozen by the freeze detector (1 = protected)
 settings put global freeze_inactive_detect_include_foreground_service 1 2>/dev/null
-[ -f /data/adb/onyxepd.autolight ] && setsid sh "$MODDIR/autolight.sh" 6 </dev/null >/dev/null 2>&1 & echo "autolight started"
+if [ -f /data/adb/onyxepd.autolight ]; then setsid sh "$MODDIR/autolight.sh" 6 </dev/null >/dev/null 2>&1 & echo "autolight started"; fi
 sh "$MODDIR/tcon.sh" apply && echo "tcon tuning applied"
-{ [ -f /data/adb/onyxepd.wake ] || [ -f /data/adb/onyxepd.tcon ]; } && setsid sh "$MODDIR/wake.sh" 1 </dev/null >/dev/null 2>&1 & echo "wake watcher started"
-[ -f /data/adb/onyxepd.smart.on ]  && setsid sh "$MODDIR/smartd.sh" </dev/null >/dev/null 2>&1 & echo "smart profile started"
-[ -f /data/adb/onyxepd.boost.on ]  && setsid sh "$MODDIR/boostd.sh" </dev/null >/dev/null 2>&1 & echo "touch boost started"
-[ -f /data/adb/onyxepd.cpud ]      && setsid sh "$MODDIR/cpud.sh" </dev/null >/dev/null 2>&1 & echo "cpu daemon started"
+if { [ -f /data/adb/onyxepd.wake ] || [ -f /data/adb/onyxepd.tcon ]; }; then setsid sh "$MODDIR/wake.sh" 1 </dev/null >/dev/null 2>&1 & echo "wake watcher started"; fi
+if [ -f /data/adb/onyxepd.smart.on ]; then setsid sh "$MODDIR/smartd.sh" </dev/null >/dev/null 2>&1 & echo "smart profile started"; fi
+if [ -f /data/adb/onyxepd.boost.on ]; then setsid sh "$MODDIR/boostd.sh" </dev/null >/dev/null 2>&1 & echo "touch boost started"; fi
+if [ -f /data/adb/onyxepd.cpud ]; then setsid sh "$MODDIR/cpud.sh" </dev/null >/dev/null 2>&1 & echo "cpu daemon started"; fi
 
 # the OEC service accepts per-app values only once an app is resumed, so
 # re-apply a couple of times while the user is still on the launcher

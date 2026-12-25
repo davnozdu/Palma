@@ -42,7 +42,7 @@ bt_type() {
     case "$1" in aac) echo 1 ;; aptx) echo 2 ;; aptxhd) echo 3 ;; aptxadaptive) echo 4 ;; ldac) echo 5 ;; aptxtws) echo 6 ;; *) return 1 ;; esac
 }
 
-# bt_set_disabled FILE "codec codec ..." : (re)writes the cave at 0x1f270 that sits where the JNI reads each codec's priority
+# bt_set_disabled FILE "codec codec ..." [hw|sw] : (re)writes the cave at 0x1f270 that sits where the JNI reads each codec's priority
 #   (w8 = codec type, w0 = priority). SBC 7001 -> 1 always; listed codecs -> -1 (disabled).
 bt_set_disabled() {
     case "$(rd "$1" 127600 4)" in 00000000|e82f40b9) ;; *) echo "btpatch: cave area is not ours"; return 1 ;; esac
@@ -52,10 +52,14 @@ bt_set_disabled() {
         _sb="$_sb$(le32 $((0x7100011f | (_sp << 10))))$(le32 $((0x54000041)))$(le32 $((0x12800000)))"
         _sn=$((_sn + 1))
     done
-    # LDAC is offered but ranked below AAC (500 < 1001): AAC (DSP) is the default, LDAC is a manual choice
-    _sb="$(le32 $((0x7100011f | (5 << 10))))$(le32 $((0x54000041)))$(le32 $((0x52800000 | (500 << 5))))$_sb"
-    _sn=$((_sn + 1))
-    _sk=$((7 + 3 * _sn))                                      # index of the final branch
+    # hw (default): LDAC is offered but ranked below AAC (500 < 1001): AAC on the DSP is used, LDAC is a manual choice.
+    # sw: LDAC, encoded by the CPU, is ranked above every other codec (6900; the highest of the others is 6001).
+    # Only the stock default 3001 is lowered: the same code also parses the codec picked by hand in Developer options
+    # (priority 1000000), and lowering that one too made the manual choice lose to AAC every time.
+    [ "$3" = sw ] && _sr=6900 || _sr=500
+    _sb="$(le32 $((0x7100011f | (5 << 10))))$(le32 $((0x540000a1)))$(le32 $((0x52800009 | (3001 << 5))))$(le32 $((0x6b09001f)))$(le32 $((0x54000041)))$(le32 $((0x52800000 | (_sr << 5))))$_sb"
+    _sn=$((_sn + 2))
+    _sk=$((7 + 3 * _sn))                                      # index of the final branch (at most 31: the cave is 32 words)
     _sh="$(le32 $((0xb9402fe8)))$(le32 $((0x35000008 | (5 << 5))))"
     _sh="$_sh$(le32 $((0x52800009 | (7001 << 5))))$(le32 $((0x6b09001f)))$(le32 $((0x54000041)))$(le32 $((0x52800020)))$_sb"
     _sh="${_sh}e02b00b9$(le32 $((0x14000000 | (((209844 - 127600 - 4 * _sk) >> 2) & 0x3ffffff))))"
@@ -64,13 +68,13 @@ bt_set_disabled() {
 
 # bt_build_jni SRC DST : libbluetooth_qti_jni.so (Android 11, 491280 bytes)
 #   SBC priority 7001 -> 1 (the QTI default makes SBC beat every other codec); other values and an explicit user choice are untouched.
-bt_build_jni() {   # bt_build_jni SRC DST [disabled codecs, e.g. "ldac aptx"]
+bt_build_jni() {   # bt_build_jni SRC DST [disabled codecs, e.g. "ldac aptx"] [hw|sw]
     [ "$(wc -c < "$1" | tr -d ' ')" = 491280 ] || { echo "btpatch: jni size differs, firmware not supported"; return 1; }
     # the source must be the stock file apart from our own SBC patch: foreign patches (offload NOP, LDAC hook) are refused
     case "$(rd "$1" 397220 4)" in 60033fd6|a3f8fe17) ;; *) false ;; esac && [ "$(rd "$1" 206276 4)" = 1c030094 ] ||
         { echo "btpatch: jni is already modified by something else, refusing"; return 1; }
     cp "$1" "$2" || return 1
-    bt_set_disabled "$2" "$3" &&
+    bt_set_disabled "$2" "$3" "$4" &&
     bt_patch "$2" 209840 e02b00b9 b0afff17 &&
     # LDAC: tell the Java layer the SoC supports it (cave + hook at the Vendor property callback)
     bt_patchz "$2" 127536 c80240b91f150071e10000543f0b0071ab000054490740390a01805229010a2a4907003960033fd654070114 &&

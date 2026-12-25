@@ -214,7 +214,8 @@ btcodecs)
     case "$c" in aac|ldac|aptx|aptxhd|aptxtws|aptxadaptive)
         case "$v" in on|off) sh /data/adb/modules/onyxepd/btcodec.sh set "$c" "$v" </dev/null >/dev/null 2>&1 ;; esac ;;
     esac
-    printf '{"codecs":{'; sep=""
+    case "$(getv mode)" in hw) sh /data/adb/modules/onyxepd/btcodec.sh mode hw </dev/null >/dev/null 2>&1 ;; sw) sh /data/adb/modules/onyxepd/btcodec.sh mode sw </dev/null >/dev/null 2>&1 ;; esac
+    printf '{"mode":"%s","codecs":{' "$(sh /data/adb/modules/onyxepd/btcodec.sh mode </dev/null 2>/dev/null)"; sep=""
     sh /data/adb/modules/onyxepd/btcodec.sh list </dev/null 2>/dev/null | while read -r n st; do printf '%s"%s":%s' "$sep" "$n" "$([ "$st" = on ] && echo 1 || echo 0)"; sep=","; done
     printf '}}\n'
     ;;

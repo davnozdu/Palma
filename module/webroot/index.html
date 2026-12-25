@@ -128,7 +128,14 @@
 </div>
 
 <div class="card">
-  <h2>Bluetooth-кодеки</h2>
+  <h2>Звук по Bluetooth</h2>
+  <div class="row">
+    <button data-btmode="hw">Аппаратный (AAC)</button>
+    <button data-btmode="sw">Программный (LDAC)</button>
+  </div>
+  <div class="hint">Аппаратный: AAC кодирует звуковой процессор, это экономнее. Программный: LDAC кодирует основной процессор: качество выше, но нагрузка от звука примерно в 10 раз больше.
+    Изменение применяется после перезагрузки.</div>
+  <h2>Разрешённые кодеки</h2>
   <div class="row" id="btrow">
     <button data-bt="aac">AAC</button>
     <button data-bt="ldac">LDAC</button>
@@ -138,7 +145,7 @@
     <button data-bt="aptxadaptive">aptX Adaptive</button>
   </div>
   <div class="hint">Включено подсвечено. SBC включён всегда, он обязателен. Изменение применяется после перезагрузки.
-    AAC кодирует DSP, LDAC процессор (расходует больше батареи). <b>aptX и его варианты не тестировались</b>: гарнитуры с aptX не было, отзывы приветствуются.</div>
+    <b>aptX и его варианты не тестировались</b>: гарнитуры с aptX не было, отзывы приветствуются.</div>
 </div>
 
 <div class="card">
@@ -339,8 +346,9 @@ refresh();
 setInterval(() => { if (!busy && !document.hidden) refresh(); }, 30000);
 
 // Bluetooth-кодеки
-function renderBt(r) { $$('[data-bt]').forEach(b => b.classList.toggle('on', !!(r.codecs || {})[b.dataset.bt])); }
+function renderBt(r) { $$('[data-btmode]').forEach(b => b.classList.toggle('on', r.mode === b.dataset.btmode)); $$('[data-bt]').forEach(b => b.classList.toggle('on', !!(r.codecs || {})[b.dataset.bt])); }
 async function btCall(q, msg) { if (msg) toast(msg); try { renderBt(await api('action=btcodecs' + q)); } catch (e) { toast('ошибка: ' + e.message); } }
+$$('[data-btmode]').forEach(b => b.onclick = () => btCall('&mode=' + b.dataset.btmode, 'применится после перезагрузки'));
 $$('[data-bt]').forEach(b => b.onclick = () => btCall('&codec=' + b.dataset.bt + '&val=' + (b.classList.contains('on') ? 'off' : 'on'), 'применится после перезагрузки'));
 btCall('');
 
