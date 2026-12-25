@@ -8,6 +8,20 @@
 #   "scroll" turbo at once; when touches stop for ~1.5 s the group's quality profile returns.
 # * Text density (ctl.sh mono, /data/adb/onyxepd.mono) follows too: the chosen value everywhere, firmware 10 for video.
 # * Dither threshold (param dither, default 128): the firmware's 255 for ordinary apps makes pictures grainy.
+# * Video is brightened (param video_gain, default 1.4, 1 = off): midtones otherwise drown in black. SurfaceFlinger colour
+#   matrix, so black stays black; only while the video profile is on, because it would also fade grey text.
+# * Everything else gets the opposite (param text_contrast, shipped 1.3, 1 = off): greys darker, white stays white, for clearer text.
+# * Outside video the tone follows what is on the screen, in any app (look_at_screen): a photo is brightened, more if it is
+#   dark; a text page gets text_contrast; text with pictures stays neutral. A few rows of a screenshot are counted, in RAM only.
+# * Ghosting (param clean 1|0): a gentle redraw about 2 s after a swipe or a tone change; after other changes only of
+#   the bands where dark turned light since the last cleaning (DIRTM, from the same samples: the panel itself cannot be seen); then on a page that stays still after
+#   3 minutes and every 10 minutes. It repaints in the REGAL mode; writing 1 to ebc/update flashes the screen white for a second. Never during video, never with the screen off.
+# * Silent video (chat clips, GIFs) is played by the app itself and the system knows nothing of it: it is recognised by the
+#   picture changing with no finger on the screen. Then: brighter if it fills the screen, no periodic GC (it flashes),
+#   slower and cleaner A2 (turbo 4 at most), and a gentle redraw every 12 s. A swipe means the clip is no longer watched:
+#   the clip mode ends at once and the screen is cleaned as soon as the finger is off.
+# * Still page (param still 1|0, off by default: the firmware does a full flash on the way back to A2): A2 draws almost only black and white and leaves stains, so once nothing moves the app goes
+#   to the Normal mode with real greys, and back to A2 with the first touch.
 # Config /data/adb/onyxepd.smart is re-read on every decision, so edits apply live. Nothing is written to /data
 # except the log line on a change.
 #
@@ -27,6 +41,21 @@ SCROLLF=/dev/.onyxepd.smart.scroll
 MARK=/dev/.onyxepd.smart.mark
 REF=/dev/.onyxepd.smart.ref
 PAGEF=/dev/.onyxepd.smart.paging
+GAINF=/dev/.onyxepd.smart.gain
+WATCHF=/dev/.onyxepd.smart.watch
+CLEANF=/dev/.onyxepd.smart.clean
+MOVEF=/dev/.onyxepd.smart.moving
+PREVF=/dev/.onyxepd.smart.prev
+DIRTM=/dev/.onyxepd.smart.dirtmap
+DIRTPCT=8; CLIPCLEAN=4      # x 3 s
+OWNERF=/dev/.onyxepd.smart.owner
+MOVEPCT=3
+QUALF=/dev/.onyxepd.smart.quality
+QUALAPPS=/data/adb/onyxepd.smart.quality    # apps we have ever switched: the firmware stores the mode per app
+DIRTYF=/dev/.onyxepd.smart.dirty
+DPMS=/sys/class/drm/card0-DSI-1/dpms
+STILL1=180; STILL2=600
+BB=/data/adb/magisk/busybox; [ -x "$BB" ] || BB=""
 
 default_conf() {
 cat <<'EOT'
@@ -54,9 +83,191 @@ app com.google.android.googlequicksearchbox news video
 param scroll_lines 60
 param keys all
 param dither 128
+param video_gain 1.4
+param text_contrast 1.3
+param clean 1
+param still 0
 EOT
 }
 [ -s "$CONF" ] || default_conf > "$CONF"
+
+set_tone() {   # set_tone video|text <k> : only on a change (the matrix cannot be read back cheaply)
+    [ -f "$FLAG" ] || return                                        # switched off while we were looking
+    og=""; [ -r "$GAINF" ] && read -r og < "$GAINF"
+    [ "$og" = "$1 $2" ] && return
+    o=0                                                             # video: out = k*in, black stays black
+    [ "$1" = text ] && o=$(awk -v k="$2" 'BEGIN { print 1 - k }')   # text: out = 1 - k*(1 - in), white stays white
+    if [ "$2" = 1 ]; then service call SurfaceFlinger 1015 i32 0 >/dev/null 2>&1
+    else service call SurfaceFlinger 1015 i32 1 f "$2" f 0 f 0 f 0 f 0 f "$2" f 0 f 0 f 0 f 0 f "$2" f 0 f "$o" f "$o" f "$o" f 1 >/dev/null 2>&1; fi
+    echo "$1 $2" > "$GAINF"; : > "$DIRTYF"
+    echo "$(date '+%F %T') smart tone: $1 $2 ($SEEN)" >> "$LOG"
+}
+
+# green samples in; "mid% bright% mean changed%" out; the samples are kept for the next comparison
+LOOK_AWK='{ g=$2; n++; if ((getline o < prev) > 0) { d=g-o; if (d > 24 || d < -24) ch++; if (d > 60) up[int((n-1)/cols)]++ }; print g > cur
+    if (g < 40) next; v++; sum+=g; if (g <= 215) m++; else w++ }
+END { if (n) printf "%d %d %d %d", m*100/n, w*100/n, v ? sum/v : 0, ch*100/n
+    rows=int((n+cols-1)/cols); while ((getline o < dirt) > 0) old[k++]=o; close(dirt)
+    for (i=0; i<rows; i++) print old[i] + int(up[i]*100/cols) > dirt }'
+
+look_at_screen() {   # sets CHG (percent changed since the last look), KIND=photo|text|mix|"" and DARK=1 for a dark photo; the matrix is not part of the screenshot
+    KIND=""; DARK=0; CHG=0; shot=/dev/.onyxepd.shot.$BASHPID
+    ( umask 077; screencap "$shot" >/dev/null 2>&1 )
+    set -- $(od -An -tu4 -N8 "$shot" 2>/dev/null)
+    if [ "${1:-0}" -gt 0 ] && [ "${2:-0}" -gt 0 ]; then
+        bs=$(($1 * 4)); y=$(($2 / 20)); step=$(($2 / 15)); last=$(($2 - $2 / 20))
+        # busybox runs its own applets without starting a program for each row: several times faster than toybox
+        [ -f "$PREVF" ] || : > "$PREVF"; [ -f "$DIRTM" ] || : > "$DIRTM"
+        SW=$1; SH=$2
+        set -- $(ASH_STANDALONE=1 LOOK_AWK="$LOOK_AWK" ${BB:+"$BB"} sh -c '
+            y=$2; while [ "$y" -lt "$4" ]; do dd if="$0" bs="$1" skip="$y" count=1 2>/dev/null; y=$((y + $3)); done |
+            od -An -v -tu1 -w32 | awk -v prev="$5" -v cur="$0.s" -v dirt="$6" -v cols="$7" "$LOOK_AWK"' "$shot" "$bs" "$y" "$step" "$last" "$PREVF" "$DIRTM" "$(($1 / 8))")
+        [ -f "$shot.s" ] && mv "$shot.s" "$PREVF"
+        if [ $# = 4 ]; then
+            CHG=$4; [ -f "$MOVEF" ] && [ "$1" -ge 40 ] && big=1 || big=0      # a clip that takes up much of the screen
+            lim=35; pic=12; og=""; [ -r "$GAINF" ] && read -r og _ < "$GAINF"
+            case "$og" in video) lim=42 ;; text) pic=16 ;; mix) pic=9 ;; esac      # no flapping at the edges
+            if [ $(($1 + $2)) -lt 3 ]; then KIND=""                      # blank or protected window: nothing to judge by
+            elif [ "$2" -lt "$lim" ] && [ "$1" -ge 8 ]; then KIND=photo; [ "$3" -lt 110 ] && DARK=1
+            elif [ "$2" -lt "$lim" ] || [ "$1" -ge "$pic" ]; then KIND=mix
+            else KIND=text; fi
+            [ "$big" = 1 ] && [ "$KIND" = mix ] && KIND=photo
+        fi
+        SEEN="mid=$1 bright=$2 mean=$3 moving=$4"
+    fi
+    rm -f "$shot"
+}
+
+apply_tone() {   # apply_tone <group> : video by group, anything else by what is on the screen
+    vg=1.4; tc=1.3
+    while read -r kind n tt _; do
+        [ "$kind" = param ] && { [ "$n" = video_gain ] && vg=$tt; [ "$n" = text_contrast ] && tc=$tt; }
+    done < "$CONF"
+    look_at_screen
+    [ "$1" = video ] && [ "$KIND" != text ] && { set_tone video "$vg"; return; }
+    case "$KIND" in
+        photo) [ "$DARK" = 1 ] && [ "$vg" != 1 ] && vg=$(awk -v k="$vg" 'BEGIN { print k + 0.3 }'); set_tone video "$vg" ;;
+        mix)   set_tone mix 1 ;;
+        *)     set_tone text "$tc" ;;
+    esac
+    [ "$ONCE" = 1 ] && echo "screen: ${KIND:-unknown} $SEEN"
+}
+
+# One watcher at a time: waits until the finger is off for 0.3 s, looks, then looks once more for a page that opened late.
+watch_tone() {
+    [ -f "$WATCHF" ] && return
+    : > "$WATCHF"
+    (   echo "$BASHPID" > "$OWNERF"        # an older watcher still following a clip sees this and leaves
+        for pause in 0.3 1; do
+            while :; do
+                : > "$REF.t"; sleep $pause
+                [ -f "$FLAG" ] || { rm -f "$WATCHF"; exit; }
+                [ "$MARK" -nt "$REF.t" ] || break
+            done
+            g=default; [ -r "$GROUPF" ] && read -r g _ < "$GROUPF"
+            [ "$pause" = 1 ] && rm -f "$WATCHF"          # a touch from here on gets its own watcher
+            apply_tone "$g"
+            # after a swipe do not wait for the second look; if the page is still gliding, that one cleans again
+            [ "$pause" = 0.3 ] && [ -f "$DIRTYF" ] && gentle_redraw "swipe ended"
+        done
+        [ "$g" = video ] || follow_motion ) &
+}
+
+# Runs in the watcher after its two looks. A touch ends it: the next watcher decides again.
+follow_motion() {
+    seen=0; turn=0
+    mine() { [ -f "$FLAG" ] || return 1; ow=""; read -r ow < "$OWNERF"; [ "$ow" = "$BASHPID" ]; }
+    while mine; do
+        if [ ! -f "$MOVEF" ]; then
+            if [ "$CHG" -lt $MOVEPCT ]; then
+                : > "$REF.m"; clean_dirty
+                still_quality && return
+                seen=0; continue
+            fi
+            # two changes in a row: a late page or the end of a fling gives only one
+            seen=$((seen + 1))
+            if [ "$seen" -ge 2 ]; then : > "$MOVEF"; turn=0; rm -f "$DIRTYF"; reapply; [ "$KIND" = mix ] && apply_tone "$g"; gentle_redraw "clip playing"; continue; fi
+            sleep 1; mine && apply_tone "$g"; continue
+        fi
+        # the clip goes on as long as the panel keeps being updated: the interrupt counter tells it without screenshots
+        i0=$(panel_irq); sleep 3; mine || return
+        [ "$(cat "$DPMS" 2>/dev/null)" = On ] || { rm -f "$MOVEF"; return; }
+        [ -f "$MOVEF" ] || return
+        if [ $(($(panel_irq) - i0)) -lt 30 ]; then
+            rm -f "$MOVEF"; reapply; apply_tone "$g"; gentle_redraw "clip ended"; return
+        fi
+        turn=$((turn + 1))
+        [ "$turn" -ge $CLIPCLEAN ] && { turn=0; apply_tone "$g"; gentle_redraw "clip playing"; }
+    done
+}
+reapply() { rg=default; rw=""; [ -r "$GROUPF" ] && read -r rg rw < "$GROUPF"; [ -f "$SCROLLF" ] || apply_profile "$rg" "$rw"; }
+
+gentle_redraw() {   # gentle_redraw <why> [<top> <height>]
+    [ -f "$MOVEF" ] && [ "$1" != "clip playing" ] && return
+    grep -q '^param clean 0' "$CONF" && return
+    [ "$(cat "$DPMS" 2>/dev/null)" = On ] || return
+    cg=""; [ -r "$GROUPF" ] && read -r cg _ < "$GROUPF"; [ "$cg" = video ] && return
+    rm -f "$DIRTM"
+    if [ -n "$3" ]; then service call SurfaceFlinger 16711681 i32 0 i32 "$2" i32 "$SW" i32 "$3" i32 6 >/dev/null 2>&1      # REFRESH_SCREEN
+    else service call SurfaceFlinger 16711715 i32 6 >/dev/null 2>&1; fi && echo "$(date '+%F %T') smart: gentle redraw ($1)" >> "$LOG"   # REPAINT_EVERY_THING_WITH_MODE
+}
+
+still_quality() {
+    grep -q '^param still 1' "$CONF" || return 0
+    [ -f "$MOVEF" ] || [ -f "$SCROLLF" ] || [ -f "$QUALF" ] && return 0
+    qg=""; qp=""; [ -r "$GROUPF" ] && read -r qg qp _ < "$GROUPF"; [ "$qg" = video ] && return
+    [ "$(oecint 26)" = 2 ] || return                       # only out of A2, a mode the user chose for the app stays
+    [ "$MARK" -nt "$REF.m" ] && return
+    qp=${qp%,}; grep -qx "$qp" "$QUALAPPS" 2>/dev/null || echo "$qp" >> "$QUALAPPS"
+    : > "$QUALF"; service call oec_service 25 i32 0 i32 1 >/dev/null 2>&1
+    [ "$MARK" -nt "$REF.m" ] && { fast_again; return; }    # touched at that very moment
+    # A clip can start by itself. The panel interrupt counter is nearly still on a still page and gains 60 a second with a
+    # clip; reading it costs nothing, so no screenshots here.
+    sleep 1; i0=$(panel_irq)
+    while sleep 1; [ -f "$QUALF" ]; do
+        [ "$MARK" -nt "$REF.m" ] && return
+        [ "$(cat "$DPMS" 2>/dev/null)" = On ] || return
+        i1=$(panel_irq)
+        if [ $((i1 - i0)) -ge 30 ]; then
+            fast_again; echo "$(date '+%F %T') smart: picture began to move, fast mode" >> "$LOG"
+            : > "$REF.m"; CHG=100; return 1
+        fi
+        i0=$i1
+    done
+}
+panel_irq() { awk '$NF == "msm_drm" { for (i=2; i<NF; i++) if ($i ~ /^[0-9]+$/) n+=$i; print n; exit }' /proc/interrupts; }
+fast_again() { rm -f "$QUALF"; service call oec_service 25 i32 2 i32 1 >/dev/null 2>&1; }
+
+# After the hand has left and the picture has settled: everything after a swipe, otherwise only the bands that need it.
+clean_dirty() {
+    if [ -f "$DIRTYF" ]; then rm -f "$DIRTYF"; gentle_redraw "after moving"; return; fi
+    set -- $(awk -v lim=$DIRTPCT '$1 >= lim { if (!f) f=NR; l=NR } END { if (f) print f, l }' "$DIRTM" 2>/dev/null)
+    [ $# = 2 ] || return
+    st=$((SH / 15)); y0=$((SH / 20 + ($1 - 1) * st - st)); y1=$((SH / 20 + ($2 - 1) * st + st))
+    [ "$y0" -lt 0 ] && y0=0; [ "$y1" -gt "$SH" ] && y1=$SH
+    gentle_redraw "bands $1-$2 of $(wc -l < "$DIRTM")" "$y0" "$((y1 - y0))"
+}
+
+# CLEANF exists while the first stage waits for the hand to leave; after that a touch replaces the whole waiter.
+watch_ghosts() {
+    [ -f "$CLEANF" ] && return
+    if [ -n "$CPID" ]; then
+        case "$(tr '\0' ' ' < "/proc/$CPID/cmdline" 2>/dev/null)" in *smartd.sh*) kill "$CPID" 2>/dev/null ;; esac
+    fi
+    : > "$CLEANF"
+    (   SP=""; trap '[ -n "$SP" ] && kill $SP 2>/dev/null; exit' TERM INT      # do not leave the long sleep behind
+        while :; do
+            : > "$REF.c"; sleep 2
+            [ -f "$FLAG" ] || { rm -f "$CLEANF"; exit; }
+            [ "$MARK" -nt "$REF.c" ] || break
+        done
+        rm -f "$CLEANF"
+        wait=$STILL1
+        while sleep "$wait" & SP=$!; wait $SP; [ -f "$FLAG" ] && [ "$(cat "$DPMS" 2>/dev/null)" = On ]; do
+            gentle_redraw "still page"; wait=$STILL2
+        done ) &
+    CPID=$!
+}
 
 apply_profile() {  # group why [scroll]
     t=""; g=""; s=""; c=""; h=128
@@ -66,17 +277,22 @@ apply_profile() {  # group why [scroll]
     done < "$CONF"
     [ -n "$t" ] || { t=3; g=120; s=""; }
     [ "$s" = "-" ] && s=""
+    [ -f "$MOVEF" ] && { g=999; [ "$t" -gt 4 ] && t=4; }      # a clip is playing: no flashes over it, fewer traces
     [ -n "$c" ] || c=30
     d=10; [ "$1" != video ] && [ -s "$MONO" ] && read -r d < "$MONO"
     mode=quality
     [ "$3" = scroll ] && [ -n "$s" ] && { t=$s; mode=scroll; }
     cur=""; [ -r "$STATE" ] && read -r cur < "$STATE"
     [ "$cur" = "$t/$g/$c/$d/$h" ] && return
-    service call oec_service 42 i32 "$t" i32 1 >/dev/null 2>&1
-    service call oec_service 46 i32 "$g" i32 1 >/dev/null 2>&1
-    service call oec_service 31 i32 "$c" i32 1 >/dev/null 2>&1
-    service call oec_service 37 i32 "$d" i32 1 >/dev/null 2>&1
-    service call oec_service 53 i32 "$h" i32 1 >/dev/null 2>&1
+    IFS=/ read -r t0 g0 c0 d0 h0 <<EOT
+$cur
+EOT
+    # only what differs: a swipe changes turbo alone and must not wait for the other four calls
+    [ "$t0" = "$t" ] || service call oec_service 42 i32 "$t" i32 1 >/dev/null 2>&1
+    [ "$g0" = "$g" ] || service call oec_service 46 i32 "$g" i32 1 >/dev/null 2>&1
+    [ "$c0" = "$c" ] || service call oec_service 31 i32 "$c" i32 1 >/dev/null 2>&1
+    [ "$d0" = "$d" ] || service call oec_service 37 i32 "$d" i32 1 >/dev/null 2>&1
+    [ "$h0" = "$h" ] || service call oec_service 53 i32 "$h" i32 1 >/dev/null 2>&1
     echo "$t/$g/$c/$d/$h" > "$STATE"
     echo "$(date '+%F %T') smart: $1 $mode turbo=$t gc=$g contrast=$c density=$d dither=$h ($2)" >> "$LOG"
     [ "$ONCE" = 1 ] && echo "decision: $1 $mode turbo=$t gc=$g contrast=$c density=$d dither=$h ($2)"
@@ -107,15 +323,19 @@ evaluate() {
         else rm -f "$HOLD"; fi
     fi
     if [ "$vid" = video ]; then
-        n=$(dumpsys audio 2>/dev/null | grep -c 'state:started')
+        # only sound of the app in front: music from another app does not make a chat a video
+        n=0; for ap in $(pidof "$pkg"); do n=$((n + $(dumpsys audio 2>/dev/null | grep 'state:started' | grep -c "/$ap ")));  done
         [ "$n" -gt 0 ] && { group=video; why="$pkg, audio playing"; }
     fi
     echo "$group $why" > "$GROUPF"
-    if [ -f "$SCROLLF" ]; then apply_profile "$group" "$why" scroll; else check_live; apply_profile "$group" "$why"; fi
+    # left by other means than a touch while in Normal: the firmware kept that mode for the app
+    [ ! -f "$QUALF" ] && grep -qx "$pkg" "$QUALAPPS" 2>/dev/null && [ "$(oecint 26)" = 0 ] && fast_again
+    [ -f "$SCROLLF" ] || { [ "$1" = notone ] || apply_tone "$group"; check_live; }
+    if [ -f "$SCROLLF" ]; then apply_profile "$group" "$why" scroll; else apply_profile "$group" "$why"; fi   # a swipe may have begun meanwhile
 }
 
 start_scroll() {
-    : > "$SCROLLF"; : > "$MARK"
+    : > "$SCROLLF"; : > "$MARK"; : > "$DIRTYF"; rm -f "$MOVEF"
     read -r g w < "$GROUPF" 2>/dev/null
     apply_profile "${g:-default}" "$w" scroll
     (   while :; do
@@ -141,20 +361,23 @@ if [ -f "$PIDF" ]; then
     fi
 fi
 echo $$ > "$PIDF"
-cleanup() { [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"; rm -f "$SCROLLF" "$PAGEF"; }
+cleanup() { [ -f "$QUALF" ] && fast_again; [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"; rm -f "$SCROLLF" "$PAGEF" "$WATCHF" "$CLEANF" "$MOVEF" "$PREVF" "$DIRTM" "$OWNERF"; }
 trap 'cleanup; exit 0' TERM INT
 
 THR=60; KEYS=all
 while read -r kind a b _; do
     [ "$kind" = param ] && { [ "$a" = scroll_lines ] && THR=$b; [ "$a" = keys ] && KEYS=$b; }
 done < "$CONF"
-rm -f "$SCROLLF" "$STATE"
+rm -f "$SCROLLF" "$STATE" "$GAINF" "$WATCHF" "$CLEANF" "$DIRTYF" "$MOVEF" "$PREVF" "$DIRTM" /dev/.onyxepd.shot.*
 evaluate
+: > "$MARK"; watch_tone          # a clip may already be playing: do not wait for a touch
 
 NEXT=0; CNT=0; LASTS=$SECONDS; KC=0; KS=0
 getevent -q 2>/dev/null | while [ -f "$FLAG" ]; do
     read -r _line || break
-    if [ -f "$SCROLLF" ]; then : > "$MARK"; continue; fi
+    : > "$MARK"; [ -f "$QUALF" ] && fast_again
+    [ -f "$WATCHF" ] || watch_tone; [ -f "$CLEANF" ] || watch_ghosts
+    [ -f "$SCROLLF" ] && continue
     case "$_line" in
     *"0001 0073 00000001"|*"0001 0072 00000001")      # volume key pressed: paging only in apps marked "paging"
         if [ "$KEYS" = all ] || [ -f "$PAGEF" ]; then
@@ -169,8 +392,9 @@ getevent -q 2>/dev/null | while [ -f "$FLAG" ]; do
         start_scroll; CNT=0
     elif [ "$SECONDS" -ge "$NEXT" ]; then
         NEXT=$((SECONDS + 3))
-        evaluate
-        ( sleep 4; [ -f "$FLAG" ] && [ ! -f "$SCROLLF" ] && evaluate ) &
+        # in the background, so that a swipe is noticed at once; the tone is the watcher's job
+        ( evaluate notone; sleep 4
+          [ -f "$FLAG" ] && [ ! -f "$SCROLLF" ] && evaluate ) &
     fi
 done
 

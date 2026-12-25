@@ -115,6 +115,13 @@
   <h2>Умный режим</h2>
   <div class="row"><button id="smartonoff">Умный режим</button></div>
   <div class="hint">Профиль выбирается по приложению: «качество» при чтении, «скролл» при быстром листании. Контраст 30 — обычный, меньше — светлее картинка.</div>
+  <div class="field"><span>Осветление картинок и видео</span><span class="val" id="vgv">–</span></div>
+  <div class="slider"><button class="step" data-tone="video_gain:-1">−</button><button class="step" data-tone="video_gain:1">+</button></div>
+  <div class="field"><span>Контраст текста</span><span class="val" id="tcv">–</span></div>
+  <div class="slider"><button class="step" data-tone="text_contrast:-1">−</button><button class="step" data-tone="text_contrast:1">+</button></div>
+  <div class="hint">Умный режим смотрит, что на экране: фото и видео осветляет (тёмные сильнее), страницу с текстом делает контрастнее, а текст вперемешку с картинками не меняет.</div>
+  <div class="row" style="margin-top:10px"><button id="cleanbtn">Очистка от артефактов</button></div>
+  <div class="hint">Экран мягко перерисовывается после прокрутки, а на неподвижной странице через 3 минуты и потом каждые 10. Во время видео не работает.</div>
   <div id="smartgroups"></div>
   <div class="field"><span>Порог быстрого скролла (касаний/с)</span><span class="val" id="slv">–</span></div>
   <div class="slider"><button class="step" id="slminus">−</button><button class="step" id="slplus">+</button></div>
@@ -308,11 +315,14 @@ armed($('#softreboot'), 'нажмите ещё раз', async () => { toast('п�
 // ---- умный режим: числа по группам, правятся кнопками − / +
 const GNAME = {reader:'Читалка', news:'Новости', social:'Соцсети', video:'Видео', default:'Остальное'};
 let sm = null;
+const toneText = v => v > 1 ? '+' + Math.round((v - 1) * 100) + '%' : 'выкл';
 function smartRender(d) {
   sm = d;
   $('#smartonoff').classList.toggle('on', !!d.smart);
   $('#slv').textContent = d.scroll_lines;
+  $('#vgv').textContent = toneText(d.video_gain); $('#tcv').textContent = toneText(d.text_contrast);
   $('#keysbtn').classList.toggle('on', d.keys === 'all');
+  $('#cleanbtn').classList.toggle('on', !!d.clean);
   $('#smartgroups').innerHTML = d.groups.map(g => `
     <div class="field"><span><b>${GNAME[g.n] || g.n}</b></span><span></span></div>` +
     [['t','turbo (0…6)'],['g','gc каждые N'],['s','скролл: turbo (−1 = нет)'],['c','контраст']].map(([k,l]) => `
@@ -335,6 +345,12 @@ async function smartLoad() { try { smartRender(await api('action=smart')); } cat
 $('#smartonoff').onclick = async () => { try { smartRender(await api('action=smartonoff&val=' + (sm && sm.smart ? 0 : 1))); } catch (e) { toast('ошибка'); } };
 $('#slminus').onclick = async () => { smartRender(await api('action=smartparam&key=scroll_lines&val=' + Math.max(10, sm.scroll_lines - 10))); };
 $('#slplus').onclick = async () => { smartRender(await api('action=smartparam&key=scroll_lines&val=' + Math.min(300, sm.scroll_lines + 10))); };
+$$('[data-tone]').forEach(b => b.onclick = async () => {
+  if (!sm) return;
+  const [k, d] = b.dataset.tone.split(':'), v = Math.min(20, Math.max(10, Math.round(sm[k] * 10) + +d)) / 10;
+  try { smartRender(await api(`action=smartparam&key=${k}&val=${v}`)); } catch (e) { toast('ошибка'); }
+});
+$('#cleanbtn').onclick = async () => { if (sm) smartRender(await api('action=smartparam&key=clean&val=' + (sm.clean ? 0 : 1))); };
 $('#keysbtn').onclick = async () => { smartRender(await api('action=smartparam&key=keys&val=' + (sm.keys === 'all' ? 'paging' : 'all'))); };
 smartLoad();
 let optOn = 0;

@@ -47,7 +47,8 @@ while [ -f "$FLAG" ] || [ -f "$TCONF" ]; do
     if [ "$prev" = "0" ] && [ "$cur" = "1" ]; then
         sleep "$DELAY"
         if [ -f "$FLAG" ]; then
-            echo 1 > /sys/class/ebc/update 2>/dev/null && \
+            # GC16 full repaint, about 0.45 s; ebc/update = 1 would run INIT and keep the screen white for a second
+            service call SurfaceFlinger 16711715 i32 98 >/dev/null 2>&1 && \
                 echo "$(date '+%F %T') wake: full gc refresh" >> "$LOG"
         fi
         # sleep resets the TCON registers: re-apply the saved tuning (twice, the TCON wakes late)

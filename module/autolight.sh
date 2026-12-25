@@ -95,9 +95,27 @@ light_for() {
     }'
 }
 
-# smooth OLD NEW -> OLD*3/4 + NEW/4 (OLD empty or negative = take NEW at once)
+# The firmware has its own automatic frontlight (CTMController). With both on, each pulls brightness and warmth to its own
+# value every few seconds and the light never rests. Ours runs alone; the saved firmware switches come back in cleanup.
+STOCKF=/data/adb/onyxepd.stockauto
+stock_auto_off() {
+    for k in key_auto_ctm_brightness key_auto_ctm_temperature; do
+        [ "$(settings get global $k 2>/dev/null)" = 1 ] || continue
+        grep -qx "global $k" "$STOCKF" 2>/dev/null || echo "global $k" >> "$STOCKF"
+        settings put global $k 0 2>/dev/null
+    done
+}
+stock_auto_restore() {
+    [ -f "$STOCKF" ] || return
+    while read -r ns k; do settings put "$ns" "$k" 1 </dev/null 2>/dev/null; done < "$STOCKF"
+    rm -f "$STOCKF"
+}
+
+# smooth OLD NEW -> a quarter of the way to NEW, at least one step, so it always arrives (OLD empty = take NEW at once)
 smooth() {
-    case "$1" in ''|-*) echo "$2" ;; *) echo $(( ($1 * 3 + $2) / 4 )) ;; esac
+    case "$1" in ''|-*) echo "$2" ;; *) sd=$(( ($2 - $1) / 4 ))
+       [ "$sd" = 0 ] && { [ "$2" -gt "$1" ] && sd=1; [ "$2" -lt "$1" ] && sd=-1; }
+       echo $(( $1 + sd )) ;; esac
 }
 
 # extra warmth by local time: night reading gets the yellowest light
@@ -222,6 +240,7 @@ hold_poll() {
 cleanup() {
     [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] || return
     timeout_restore
+    stock_auto_restore
     mw_kill
     rm -f "$PIDF"
 }
@@ -250,7 +269,7 @@ CAMF=/data/adb/onyxepd.camlight   # flag: take room colour from the rear camera
 CCTF=/data/adb/onyxepd.cct        # last room colour temperature (K), for the web UI
 CAMINT=300                        # seconds between camera samples
 CAMK=0; CAMT=0; CAMLAST=0; CAMLUX=-1
-WAKE=1; FAST=0
+WAKE=1; FAST=0; GLIDE=0
 MODDIR=${0%/*}
 HOLDF=/data/adb/onyxepd.hold      # flag: keep the screen on while the reader is in a hand
 HELDF=/data/adb/onyxepd.held      # present while the timeout is extended (for the web UI)
@@ -267,6 +286,7 @@ while [ -f "$FLAG" ]; do
     L=$(lux_now); L=${L%%.*}
     case "$L" in ''|*[!0-9]*) L=0 ;; esac
     if [ "$WAKE" = 1 ]; then
+        stock_auto_off &       # not to delay the first light after waking
         # just woke up / first run: seed the history so the first decision is
         # immediate, and let the next few ticks jump instead of glide
         S1=$L; S2=$L; S3=$L; S4=$L; S5=$L
@@ -303,8 +323,13 @@ while [ -f "$FLAG" ]; do
                 blank_frontlight
                 WAKE=1; nap 2; continue
             fi
-            # glide: max 2 brightness / 1 warmth step per tick (full jump right after wake)
-            sb=2; sc=1
+            # glide: one step per tick, ticks are short while gliding (full jump right after wake)
+            sb=1; sc=1
+            # at rest, a target one step away is sensor noise: stay put
+            if [ "$GLIDE" = 0 ] && [ "$FAST" = 0 ]; then
+                [ $((nb - cb)) -le 1 ] && [ $((cb - nb)) -le 1 ] && [ "$nb" -gt 0 ] && nb=$cb
+                [ $((nc - cc)) -le 1 ] && [ $((cc - nc)) -le 1 ] && nc=$cc
+            fi
             if [ "$FAST" -gt 0 ]; then sb=28; sc=24; FAST=$((FAST - 1)); fi
             ab=$(approach "$cb" "$nb" "$sb")
             ac=$(approach "$cc" "$nc" "$sc")
@@ -313,11 +338,11 @@ while [ -f "$FLAG" ]; do
             [ -f "$MIXF" ] && [ "$ac" != "$cc" ] && { echo "$ac" > "$CT" 2>/dev/null; lg="$lg ct $cc->$ac"; }
             [ -n "$lg" ] && echo "$(date '+%F %T') light: lux=$M $lg (target $nb/$nc camk=${CAMK:-0})" >> "$LOG"
             if [ "$ab" = "$nb" ] && { [ ! -f "$MIXF" ] || [ "$ac" = "$nc" ]; }; then
-                IDLE=$((IDLE + 1)); else IDLE=0; fi
+                IDLE=$((IDLE + 1)); GLIDE=0; else IDLE=0; GLIDE=1; fi
         fi
     fi
     if [ "$WAKE" = 1 ]; then WAKE=0; nap 1; continue; fi
-    if [ "$FAST" -gt 0 ]; then nap 2; continue; fi
+    if [ "$FAST" -gt 0 ] || [ "$GLIDE" = 1 ]; then nap 2; continue; fi
     if [ "$IDLE" -ge 5 ]; then nap $((INTERVAL * 3)); else nap "$INTERVAL"; fi
 done
 

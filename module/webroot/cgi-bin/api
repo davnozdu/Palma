@@ -82,9 +82,12 @@ smart_json() {
     keys=$(awk '$1=="param" && $2=="keys" {print $3}' "$SC" 2>/dev/null | head -1)
     case "$sl" in ''|*[!0-9]*) sl=60 ;; esac
     case "$keys" in all|paging) ;; *) keys=all ;; esac
+    vg=$(awk '$1=="param" && $2=="video_gain" {print $3+0; exit}' "$SC" 2>/dev/null)
+    tc=$(awk '$1=="param" && $2=="text_contrast" {print $3+0; exit}' "$SC" 2>/dev/null)
+    cl=1; grep -q "^param clean 0" "$SC" 2>/dev/null && cl=0
     grp=$(awk '$1=="profile" { s=$5; if (s=="" || s=="-") s=-1; c=$6; if (c=="") c=30;
                  printf "%s{\"n\":\"%s\",\"t\":%d,\"g\":%d,\"s\":%d,\"c\":%d}", sep, $2, $3, $4, s, c; sep="," }' "$SC" 2>/dev/null)
-    printf '{"smart":%s,"scroll_lines":%s,"keys":"%s","groups":[%s]}\n' "$on" "$sl" "$keys" "$grp"
+    printf '{"smart":%s,"scroll_lines":%s,"keys":"%s","video_gain":%s,"text_contrast":%s,"clean":%s,"groups":[%s]}\n' "$on" "$sl" "$keys" "${vg:-1.4}" "${tc:-1.3}" "$cl" "$grp"
 }
 
 case "$act" in
@@ -140,7 +143,7 @@ smartprof)
     ;;
 smartparam)
     k=$(getv key); v=$(getv val)
-    case "$k" in scroll_lines|keys) sh "$CTL" smart param "$k" "$v" >/dev/null 2>&1 ;; esac
+    case "$k" in scroll_lines|keys|video_gain|text_contrast|clean) sh "$CTL" smart param "$k" "$v" >/dev/null 2>&1 ;; esac
     smart_json
     ;;
 pin)
