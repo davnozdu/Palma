@@ -54,6 +54,7 @@ MOVEPCT=3
 FASTF=/dev/.onyxepd.smart.fast
 QUALAPPS=/data/adb/onyxepd.smart.quality    # apps we have ever switched: the firmware stores the mode per app
 DIRTYF=/dev/.onyxepd.smart.dirty
+SGCF=/dev/.onyxepd.smart.scrollgc
 DPMS=/sys/class/drm/card0-DSI-1/dpms
 STILL1=180; STILL2=600
 BB=/data/adb/magisk/busybox; [ -x "$BB" ] || BB=""
@@ -219,6 +220,9 @@ gentle_redraw() {   # gentle_redraw <why> [<top> <height>]
 
 quality_on() { ! grep -q '^param quality 0' "$CONF"; }
 fast_on() { : > "$FASTF"; service call SurfaceFlinger 16711782 i32 2308 >/dev/null 2>&1; }      # APPLY_TRANSIENT_UPDATE, A2
+# OEC 28: after every scroll the firmware asks for a full update, in every app that is not in A2 itself. Under our transient A2
+# that becomes the white GC: a flash for each swipe in YouTube. Our own gentle redraw does this job, so it is off.
+scroll_gc() { service call oec_service 28 i32 "$1" >/dev/null 2>&1; echo "$1" > "$SGCF"; }
 fast_off() {   # the flag goes last: a touch during the call then still finds it gone afterwards and turns A2 on again
     [ -f "$FASTF" ] || return 1
     service call SurfaceFlinger 16711783 i32 0 >/dev/null 2>&1
@@ -340,6 +344,9 @@ evaluate() {
     fi
     pg=""; pp=""; [ -r "$GROUPF" ] && read -r pg pp _ < "$GROUPF"; pp=${pp%,}
     echo "$group $why" > "$GROUPF"
+    # said again for each new app, in case something else has changed it; the value cannot be read back
+    sg=1; quality_on && sg=0; os=""; [ -r "$SGCF" ] && read -r os < "$SGCF"
+    if [ "$os" != "$sg" ] || [ "$pp" != "$pkg" ]; then scroll_gc $sg; fi
     base=$(oecint 26)
     if quality_on; then
         # out of A2 once per app (the firmware remembers it); a DU, Regal or X mode chosen by the user stays
@@ -390,7 +397,7 @@ if [ -f "$PIDF" ]; then
     fi
 fi
 echo $$ > "$PIDF"
-leave_quality() { fast_off; m=$(oecint 26); [ "$m" = 0 ] && [ -f "$QUALAPPS" ] && service call oec_service 25 i32 2 i32 1 >/dev/null 2>&1; }
+leave_quality() { fast_off; scroll_gc 1; m=$(oecint 26); [ "$m" = 0 ] && [ -f "$QUALAPPS" ] && service call oec_service 25 i32 2 i32 1 >/dev/null 2>&1; }
 cleanup() { [ -f "$FLAG" ] || leave_quality; [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] && rm -f "$PIDF"; rm -f "$SCROLLF" "$PAGEF" "$WATCHF" "$CLEANF" "$MOVEF" "$PREVF" "$DIRTM" "$OWNERF"; }
 trap 'cleanup; exit 0' TERM INT
 
@@ -398,7 +405,7 @@ THR=60; KEYS=all
 while read -r kind a b _; do
     [ "$kind" = param ] && { [ "$a" = scroll_lines ] && THR=$b; [ "$a" = keys ] && KEYS=$b; }
 done < "$CONF"
-rm -f "$SCROLLF" "$STATE" "$GAINF" "$WATCHF" "$CLEANF" "$DIRTYF" "$MOVEF" "$PREVF" "$DIRTM" /dev/.onyxepd.shot.*
+rm -f "$SCROLLF" "$STATE" "$GAINF" "$SGCF" "$WATCHF" "$CLEANF" "$DIRTYF" "$MOVEF" "$PREVF" "$DIRTM" /dev/.onyxepd.shot.*
 fast_on; fast_off            # a predecessor may have died in the fast mode
 echo 0 > "$MARK"
 evaluate
