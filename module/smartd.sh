@@ -18,8 +18,10 @@
 #   3 minutes and every 10 minutes. It repaints in the REGAL mode; writing 1 to ebc/update flashes the screen white for a second. Never during video, never with the screen off.
 # * Silent video (chat clips, GIFs) is played by the app itself and the system knows nothing of it: it is recognised by the
 #   picture changing with no finger on the screen. Then: brighter if it fills the screen, no periodic GC (it flashes),
-#   slower and cleaner A2 (turbo 4 at most), and a gentle redraw every 12 s. A swipe means the clip is no longer watched:
+#   slower and cleaner A2 (turbo 4 at most). No redraws while it plays. A swipe means the clip is no longer watched:
 #   the clip mode ends at once and the screen is cleaned as soon as the finger is off.
+#   Panel updates alone prove nothing: Telegram sends 60 a second on a page that stands still. Only a picture that differs
+#   in two looks in a row is a clip; anything less used to flip A2 on and off every 3 s, with a repaint each time.
 # * Fast while moving, quality while reading (param quality 1|0): the app's own mode is Normal (real greys) and A2 is laid
 #   over it as SurfaceFlinger's transient mode from the first touch until the picture has settled; clips and video keep it.
 #   The reader group gets A2 only for swipes. No flash either way; switching the app's mode itself does flash.
@@ -48,9 +50,9 @@ CLEANF=/dev/.onyxepd.smart.clean
 MOVEF=/dev/.onyxepd.smart.moving
 PREVF=/dev/.onyxepd.smart.prev
 DIRTM=/dev/.onyxepd.smart.dirtmap
-DIRTPCT=8; CLIPCLEAN=4      # x 3 s
+DIRTPCT=8; CLIPLOOK=4      # x 3 s
 OWNERF=/dev/.onyxepd.smart.owner
-MOVEPCT=3
+MOVEPCT=8           # a smaller moving spot (sticker, typing dots) is not worth A2 for the whole page
 FASTF=/dev/.onyxepd.smart.fast
 QUALAPPS=/data/adb/onyxepd.smart.quality    # apps we have ever switched: the firmware stores the mode per app
 DIRTYF=/dev/.onyxepd.smart.dirty
@@ -182,34 +184,38 @@ watch_tone() {
 
 # Runs in the watcher after its two looks. A touch ends it: the next watcher decides again.
 follow_motion() {
-    seen=0; turn=0
+    seen=0; turn=0; quiet=0
     mine() { [ -f "$FLAG" ] || return 1; ow=""; read -r ow < "$OWNERF"; [ "$ow" = "$BASHPID" ]; }
     while mine; do
         if [ ! -f "$MOVEF" ]; then
             if [ "$CHG" -lt $MOVEPCT ]; then
                 settle && return
-                seen=0; continue
+                seen=1; continue        # settle has already seen the picture change twice
             fi
             # two changes in a row: a late page or the end of a fling gives only one
             seen=$((seen + 1))
-            if [ "$seen" -ge 2 ]; then : > "$MOVEF"; turn=0; rm -f "$DIRTYF"; reapply; [ "$KIND" = mix ] && apply_tone "$g"; gentle_redraw "clip playing"; continue; fi
+            if [ "$seen" -ge 2 ]; then : > "$MOVEF"; turn=0; rm -f "$DIRTYF"; reapply; [ "$KIND" = mix ] && apply_tone "$g"; continue; fi
             sleep 1; mine && apply_tone "$g"; continue
         fi
         # the clip goes on as long as the panel keeps being updated: the interrupt counter tells it without screenshots
         i0=$(panel_irq); sleep 3; mine || return
         [ "$(cat "$DPMS" 2>/dev/null)" = On ] || { rm -f "$MOVEF"; return; }
         [ -f "$MOVEF" ] || return
-        if [ $(($(panel_irq) - i0)) -lt 30 ]; then
+        # an app that never stops updating the panel would keep the clip mode for ever: look now and then as well
+        turn=$((turn + 1))
+        if [ "$turn" -ge $CLIPLOOK ]; then
+            turn=0; look_at_screen; mine || return
+            if [ "$CHG" -lt $MOVEPCT ]; then quiet=$((quiet + 1)); else quiet=0; fi
+        fi
+        if [ $(($(panel_irq) - i0)) -lt 30 ] || [ "$quiet" -ge 2 ]; then
             rm -f "$MOVEF"; reapply; apply_tone "$g"; quality_on && fast_off || gentle_redraw "clip ended"; return
         fi
-        turn=$((turn + 1))
-        [ "$turn" -ge $CLIPCLEAN ] && { turn=0; apply_tone "$g"; gentle_redraw "clip playing"; }
     done
 }
 reapply() { rg=default; rw=""; [ -r "$GROUPF" ] && read -r rg rw < "$GROUPF"; [ -f "$SCROLLF" ] || apply_profile "$rg" "$rw"; }
 
 gentle_redraw() {   # gentle_redraw <why> [<top> <height>]
-    [ -f "$MOVEF" ] && [ "$1" != "clip playing" ] && return
+    [ -f "$MOVEF" ] && return
     grep -q '^param clean 0' "$CONF" && return
     [ "$(cat "$DPMS" 2>/dev/null)" = On ] || return
     cg=""; [ -r "$GROUPF" ] && read -r cg _ < "$GROUPF"; [ "$cg" = video ] && return
@@ -232,19 +238,28 @@ fast_off() {   # the flag goes last: a touch during the call then still finds it
 }
 
 # The page has settled: greys back (the firmware repaints by itself), then watch for a clip that starts on its own. The panel
-# interrupt counter hardly moves on a still page and gains 60 a second with a clip; no screenshots here. rc 1 = it moves.
+# interrupt counter hardly moves on a still page and gains 60 a second with a clip. That is only a reason to look: the picture
+# must really change, twice in a row. After three looks at a still picture we leave it alone until the next touch. rc 1 = it moves.
 settle() {
     mark_now
     quality_on || { clean_dirty; return 0; }
     if fast_off; then rm -f "$DIRTYF" "$DIRTM"; else clean_dirty; fi
-    sleep 1; i0=$(panel_irq); n=0
+    sleep 1; i0=$(panel_irq); n=0; still=0
     while [ "$n" -lt 40 ]; do
         if [ "$n" -lt 10 ]; then nap=1; else nap=3; fi
         sleep $nap; n=$((n + 1)); mine || return 0
         touched && return 0
         [ "$(cat "$DPMS" 2>/dev/null)" = On ] || return 0
         i1=$(panel_irq)
-        [ $((i1 - i0)) -ge $((nap * 30)) ] && { fast_on; CHG=100; return 1; }
+        if [ $((i1 - i0)) -ge $((nap * 30)) ]; then
+            look_at_screen
+            [ "$CHG" -ge $MOVEPCT ] && { sleep 1; look_at_screen; }
+            mine || return 0
+            touched && return 0
+            [ "$CHG" -ge $MOVEPCT ] && { fast_on; return 1; }
+            still=$((still + 1)); [ "$still" -ge 3 ] && return 0
+            i1=$(panel_irq)
+        fi
         i0=$i1
     done
     return 0
